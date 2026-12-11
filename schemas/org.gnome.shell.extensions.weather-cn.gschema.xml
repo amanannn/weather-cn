@@ -47,5 +47,48 @@
       <range min="10" max="120"/>
     </key>
 
+    <key name="city-lat" type="s">
+      <default>''</default>
+      <summary>城市纬度</summary>
+      <description>和风天气城市纬度（用于空气质量与气象预警接口）</description>
+    </key>
+
+    <key name="city-lon" type="s">
+      <default>''</default>
+      <summary>城市经度</summary>
+      <description>和风天气城市经度（用于空气质量与气象预警接口）</description>
+    </key>
+
+    <key name="panel-icon-style" type="s">
+      <default>'symbolic'</default>
+      <summary>顶栏图标风格</summary>
+      <description>symbolic = macOS 单色天气符号, avatar = 圆形角色头像</description>
+    </key>
+
+    <key name="companion-mode" type="b">
+      <default>true</default>
+      <summary>轻陪伴模式</summary>
+      <description>在弹窗内显示精致圆形角色头像与一行简洁伴读语</description>
+    </key>
+
+    <key name="show-alert-dot" type="b">
+      <default>true</default>
+      <summary>顶栏气象预警提示点</summary>
+      <description>当前城市有生效气象预警时，在顶栏温度旁显示提示圆点</description>
+    </key>
+
+    <key name="character-accent-theme" type="b">
+      <default>true</default>
+      <summary>角色专属应援色</summary>
+      <description>轻陪伴模式开启时，用当前角色的主题色柔和点亮弹窗徽章与头像外框</description>
+    </key>
+
+    <key name="companion-interactions" type="i">
+      <default>0</default>
+      <summary>陪伴互动次数</summary>
+      <description>与天气伴侣的累计互动次数，用于计算羁绊等级</description>
+      <range min="0" max="1000000"/>
+    </key>
+
   </schema>
 </schemalist>

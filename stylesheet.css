@@ -1,166 +1,449 @@
-/* 天气扩展样式 */
+/* Weather CN v2.0 - macOS Tahoe Dark Smoked Glass Styling */
 
-.weather-panel-button {
-    padding: 0 4px;
-}
-
+/* 顶栏面板指示器 */
 .weather-panel-box {
-    spacing: 2px;
+    spacing: 5px;
+    padding: 0 2px;
 }
 
 .weather-panel-icon {
-    icon-size: 16px;
+    icon-size: 15px;
+    color: rgba(245, 247, 250, 0.92);
+}
+
+.weather-panel-avatar {
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
 }
 
 .weather-panel-temp {
-    font-weight: bold;
-    font-size: 11px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: rgba(245, 247, 250, 0.94);
 }
 
-/* 弹出菜单样式 */
-.weather-popup-menu {
-    min-width: 280px;
-    padding: 12px;
+.weather-panel-alert-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    margin-left: 1px;
 }
 
-.weather-header {
-    spacing: 8px;
-    margin-bottom: 8px;
+/* 弹窗外框（烟熏暗色磨砂卡片） */
+.popup-menu-content.weather-cn-popup {
+    background-color: rgba(26, 28, 34, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 20px;
+    padding: 14px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
-.weather-main-icon {
-    icon-size: 48px;
+.weather-card-host {
+    padding: 0;
+    margin: 0;
+    background-color: transparent;
+    border-radius: 0;
 }
 
-.weather-main-info {
+.weather-card-root {
+    width: 344px;
+    spacing: 10px;
+}
+
+/* 头部：城市 + 温度 + 天气符号 */
+.weather-hero {
+    padding: 2px 4px 0 4px;
+    spacing: 12px;
+}
+
+.weather-hero-left {
     spacing: 2px;
 }
 
-.weather-city {
-    font-weight: bold;
-    font-size: 14px;
+.weather-location-row {
+    spacing: 5px;
 }
 
-.weather-temp-main {
-    font-size: 24px;
-    font-weight: bold;
+.weather-location-icon {
+    color: rgba(235, 240, 248, 0.65);
 }
 
-.weather-condition {
-    font-size: 12px;
-    color: #8b8b8b;
+.weather-hero-city {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: rgba(246, 248, 252, 0.96);
 }
 
-.weather-details {
+.weather-hero-hilo {
+    font-size: 11px;
+    color: rgba(226, 232, 240, 0.56);
+    margin-left: 2px;
+}
+
+.weather-hero-temp-row {
+    spacing: 10px;
+}
+
+.weather-hero-temp {
+    font-size: 40px;
+    font-weight: 300;
+    color: #ffffff;
+}
+
+.weather-hero-condition {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: rgba(235, 240, 248, 0.80);
+    margin-bottom: 7px;
+}
+
+.weather-hero-icon {
+    icon-size: 42px;
+}
+
+/* 气象预警胶囊 */
+.weather-alert-pill {
+    border-radius: 12px;
+    padding: 7px 11px;
+    border: 1px solid rgba(234, 179, 8, 0.34);
+    background-color: rgba(234, 179, 8, 0.14);
+}
+
+.weather-alert-pill:hover {
+    border-color: rgba(255, 255, 255, 0.28);
+}
+
+.weather-alert-inner {
+    spacing: 5px;
+}
+
+.weather-alert-header {
     spacing: 6px;
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid rgba(255,255,255,0.1);
 }
 
-.weather-detail-row {
+.weather-alert-title {
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.weather-alert-chevron {
+    font-size: 10px;
+    color: rgba(240, 244, 250, 0.62);
+}
+
+.weather-alert-detail {
+    font-size: 11px;
+    line-height: 1.4;
+    color: rgba(240, 244, 250, 0.84);
+}
+
+/* 轻陪伴卡片（Boutique ACG Stage Card） */
+.weather-companion-wrap {
+    spacing: 6px;
+}
+
+.weather-companion-card {
+    background-color: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 14px;
+    padding: 9px 10px;
+    spacing: 10px;
+}
+
+.weather-portrait-btn {
+    padding: 0;
+    border-radius: 14px;
+}
+
+.weather-companion-portrait {
+    width: 52px;
+    height: 52px;
+    border-radius: 13px;
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+}
+
+.weather-dialogue-btn {
+    padding: 1px 2px;
+    border-radius: 10px;
+}
+
+.weather-dialogue-btn:hover {
+    background-color: rgba(255, 255, 255, 0.045);
+}
+
+.weather-companion-text {
+    spacing: 3px;
+}
+
+.weather-companion-header {
+    spacing: 6px;
+}
+
+.weather-companion-name {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: rgba(246, 248, 252, 0.96);
+}
+
+.weather-companion-title-pill {
+    font-size: 9.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background-color: rgba(255, 255, 255, 0.08);
+    color: rgba(235, 240, 248, 0.85);
+}
+
+.weather-companion-mood {
+    font-size: 10px;
+    color: rgba(226, 232, 240, 0.56);
+}
+
+.weather-companion-bond {
+    font-size: 9.5px;
+    font-weight: 600;
+    color: rgba(226, 232, 240, 0.52);
+}
+
+.weather-companion-quote {
+    font-size: 11.5px;
+    line-height: 1.38;
+    color: rgba(242, 245, 250, 0.92);
+}
+
+.weather-companion-footer {
+    spacing: 6px;
+    margin-top: 2px;
+}
+
+.weather-companion-tag {
+    font-size: 9.5px;
+    font-weight: 600;
+    color: #8dc2ff;
+}
+
+.weather-companion-hint {
+    font-size: 9.5px;
+    color: rgba(220, 226, 236, 0.42);
+}
+
+.weather-switcher-dock {
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.075);
+    border-radius: 13px;
+    padding: 7px 8px;
+    spacing: 6px;
+}
+
+.weather-switcher-row {
+    spacing: 6px;
+}
+
+.weather-switcher-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    border: 1.5px solid rgba(255, 255, 255, 0.14);
+    padding: 0;
+}
+
+.weather-switcher-btn:hover {
+    border-color: rgba(255, 255, 255, 0.45);
+}
+
+/* 通用卡片容器 */
+.weather-section-card {
+    background-color: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 10px 12px;
     spacing: 8px;
-}
-
-.weather-detail-label {
-    font-size: 11px;
-    color: #8b8b8b;
-    width: 70px;
-}
-
-.weather-detail-value {
-    font-size: 11px;
-}
-
-/* 空气质量 */
-.weather-aqi-box {
-    spacing: 4px;
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid rgba(255,255,255,0.1);
 }
 
 .weather-section-title {
-    font-size: 11px;
-    font-weight: bold;
-    margin-bottom: 2px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: rgba(226, 232, 240, 0.54);
 }
 
-.weather-aqi-row {
+/* 逐时趋势条 */
+.weather-hourly-row {
+    spacing: 4px;
+}
+
+.weather-hour-col {
+    spacing: 5px;
+    padding: 4px 2px;
+    border-radius: 10px;
+}
+
+.weather-hour-col.now {
+    background-color: rgba(255, 255, 255, 0.065);
+}
+
+.weather-hour-time {
+    font-size: 10.5px;
+    color: rgba(226, 232, 240, 0.62);
+}
+
+.weather-hour-col.now .weather-hour-time {
+    color: rgba(245, 247, 250, 0.95);
+    font-weight: 600;
+}
+
+.weather-hour-icon {
+    icon-size: 16px;
+}
+
+.weather-hour-temp {
+    font-size: 12px;
+    font-weight: 600;
+    color: rgba(245, 247, 250, 0.95);
+}
+
+.weather-hour-pop {
+    font-size: 9.5px;
+    font-weight: 600;
+    color: #7dd3fc;
+}
+
+/* 2x2 指标宫格 */
+.weather-metrics-grid {
+    spacing: 8px;
+}
+
+.weather-metric-row {
+    spacing: 8px;
+}
+
+.weather-metric-card {
+    background-color: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 13px;
+    padding: 9px 11px;
+    spacing: 3px;
+    width: 146px;
+}
+
+.weather-metric-title {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: rgba(226, 232, 240, 0.54);
+}
+
+.weather-metric-value-row {
     spacing: 6px;
 }
 
-.weather-aqi-value {
-    font-size: 13px;
-    font-weight: bold;
+.weather-metric-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
 }
 
-.weather-aqi-category {
-    font-size: 12px;
+.weather-metric-value {
+    font-size: 15.5px;
+    font-weight: 600;
+    color: rgba(246, 248, 252, 0.96);
 }
 
-.weather-aqi-primary {
-    font-size: 10px;
-    color: #8b8b8b;
-}
-
-/* 生活指数 */
-.weather-indices-box {
-    spacing: 2px;
-    margin-top: 6px;
-    padding-top: 6px;
-    border-top: 1px solid rgba(255,255,255,0.1);
-}
-
-.weather-index-row {
-    spacing: 4px;
-}
-
-.weather-index-label {
-    font-size: 10px;
-    color: #8b8b8b;
-    width: 70px;
-}
-
-.weather-index-value {
-    font-size: 10px;
-}
-
-/* 未来预报 */
-.weather-forecast {
-    spacing: 4px;
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid rgba(255,255,255,0.1);
-}
-
-.weather-forecast-title {
+.weather-metric-badge {
     font-size: 11px;
-    font-weight: bold;
-    margin-bottom: 2px;
+    font-weight: 600;
+}
+
+.weather-metric-sub {
+    font-size: 10.5px;
+    color: rgba(226, 232, 240, 0.56);
+}
+
+/* 5 日预报与 Cairo 温差条 */
+.weather-forecast-header {
+    spacing: 8px;
+}
+
+.weather-sun-times {
+    font-size: 10px;
+    color: rgba(226, 232, 240, 0.48);
+}
+
+.weather-forecast-rows {
+    spacing: 7px;
 }
 
 .weather-forecast-row {
-    spacing: 6px;
+    spacing: 8px;
 }
 
 .weather-forecast-day {
-    font-size: 10px;
-    width: 50px;
+    width: 34px;
+    font-size: 11.5px;
+    color: rgba(235, 240, 248, 0.78);
+}
+
+.weather-forecast-day.today {
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.96);
 }
 
 .weather-forecast-icon {
-    icon-size: 14px;
+    icon-size: 16px;
 }
 
-.weather-forecast-temp {
-    font-size: 10px;
+.weather-forecast-min {
+    width: 30px;
+    text-align: right;
+    font-size: 11.5px;
+    color: rgba(226, 232, 240, 0.56);
 }
 
-.weather-footer {
-    margin-top: 8px;
-    padding-top: 6px;
-    border-top: 1px solid rgba(255,255,255,0.1);
-    font-size: 9px;
-    color: #666666;
+.weather-temp-bar {
+    height: 12px;
+}
+
+.weather-forecast-max {
+    width: 30px;
+    text-align: right;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: rgba(246, 248, 252, 0.96);
+}
+
+/* 底部极简操作栏 */
+.weather-footer-bar {
+    padding: 2px 2px 0 4px;
+    spacing: 8px;
+}
+
+.weather-footer-status {
+    font-size: 10.5px;
+    color: rgba(226, 232, 240, 0.48);
+}
+
+.weather-footer-actions {
+    spacing: 6px;
+}
+
+.weather-footer-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: rgba(235, 240, 248, 0.78);
+}
+
+.weather-footer-btn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+}
+
+.weather-footer-btn.active {
+    background-color: rgba(10, 124, 255, 0.25);
+    border-color: rgba(10, 124, 255, 0.50);
+    color: #8dc2ff;
 }

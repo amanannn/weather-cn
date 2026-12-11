@@ -1,288 +1,409 @@
+/* prefs.js
+ *
+ * Weather CN v2.0 Preferences - Libadwaita 2-Tab UI.
+ */
+
 import Adw from 'gi://Adw';
-import Gtk from 'gi://Gtk';
+import Gdk from 'gi://Gdk';
+import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk';
+import Soup from 'gi://Soup?version=3.0';
+
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+
+import {getBondInfo, listCharacters} from './characters.js';
+
+const PREFS_CSS = `
+.weather-prefs-avatar {
+    border-radius: 999px;
+    border: 1px solid alpha(currentColor, 0.18);
+}
+`;
 
 export default class WeatherCNPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
-        const page = new Adw.PreferencesPage();
-        const group = new Adw.PreferencesGroup({title: 'API 设置'});
-        page.add(group);
+        const httpSession = new Soup.Session({timeout: 15});
+        const cancellable = new Gio.Cancellable();
 
-        // API Key
-        const api_key_row = new Adw.EntryRow({title: 'API Key'});
-        api_key_row.set_text(settings.get_string('api-key'));
-        api_key_row.connect('changed', () => {
-            settings.set_string('api-key', api_key_row.get_text());
+        window.set_default_size(560, 680);
+
+        const cssProvider = new Gtk.CssProvider();
+        cssProvider.load_from_data(PREFS_CSS, -1);
+        const display = Gdk.Display.get_default();
+        if (display) {
+            Gtk.StyleContext.add_provider_for_display(
+                display,
+                cssProvider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            );
+        }
+
+        window.connect('close-request', () => {
+            cancellable.cancel();
+            httpSession.abort();
+            return false;
         });
-        group.add(api_key_row);
 
-        // API Host
-        const api_host_row = new Adw.EntryRow({title: 'API Host'});
-        api_host_row.set_text(settings.get_string('api-host'));
-        api_host_row.connect('changed', () => {
-            settings.set_string('api-host', api_host_row.get_text());
+        window.add(this._buildAppearancePage(settings));
+        window.add(this._buildLocationPage(settings, httpSession, cancellable));
+    }
+
+    _buildAppearancePage(settings) {
+        const page = new Adw.PreferencesPage({
+            title: '外观与陪伴',
+            icon_name: 'preferences-desktop-symbolic',
         });
-        group.add(api_host_row);
 
-        // --- 城市搜索 ---
-        const city_group = new Adw.PreferencesGroup({title: '城市设置'});
-        page.add(city_group);
-
-        // 当前城市显示
-        const current_city = settings.get_string('city-name') || '未设置';
-        const city_status_row = new Adw.ActionRow({
-            title: '当前城市',
-            subtitle: current_city,
+        // 1. 顶栏与弹窗风格
+        const styleGroup = new Adw.PreferencesGroup({
+            title: '顶栏与弹窗风格',
+            description: '贴合 macOS Tahoe 纤细顶栏与克制卡片布局',
         });
-        city_group.add(city_status_row);
+        page.add(styleGroup);
 
-        // 搜索框
-        const search_row = new Adw.EntryRow({title: '搜索城市'});
-        city_group.add(search_row);
-
-        // 搜索按钮
-        const button_box = new Gtk.Box({
-            orientation: Gtk.Orientation.HORIZONTAL,
-            spacing: 8,
-            margin_top: 8, margin_bottom: 8,
-            margin_start: 12, margin_end: 12,
+        const panelStyleRow = new Adw.ComboRow({
+            title: '顶栏图标风格',
+            subtitle: '默认使用单色线性气象符号融入 28px 顶栏',
+            model: Gtk.StringList.new(['macOS 单色天气符号', '圆形角色头像']),
         });
-        const search_btn = new Gtk.Button({
-            label: '搜索',
-            css_classes: ['suggested-action'],
+        const syncPanelStyle = () => {
+            const val = settings.get_string('panel-icon-style');
+            panelStyleRow.set_selected(val === 'avatar' ? 1 : 0);
+        };
+        syncPanelStyle();
+        panelStyleRow.connect('notify::selected', () => {
+            const target = panelStyleRow.get_selected() === 1 ? 'avatar' : 'symbolic';
+            if (settings.get_string('panel-icon-style') !== target)
+                settings.set_string('panel-icon-style', target);
         });
-        button_box.append(search_btn);
-        city_group.add(button_box);
+        styleGroup.add(panelStyleRow);
 
-        // 搜索结果列表
-        const results_group = new Adw.PreferencesGroup({title: '搜索结果'});
-        page.add(results_group);
-
-        const results_list = new Gtk.ListBox({
-            selection_mode: Gtk.SelectionMode.SINGLE,
-            css_classes: ['boxed-list'],
+        const companionRow = new Adw.SwitchRow({
+            title: '轻陪伴模式',
+            subtitle: '在弹窗内保留精致立绘、互动台词与快速切角坞，关闭即切换纯净卡片',
         });
-        results_group.add(results_list);
+        settings.bind('companion-mode', companionRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        styleGroup.add(companionRow);
 
-        // 搜索逻辑
-        const doSearch = () => {
-            const query = search_row.get_text().trim();
-            if (!query) return;
+        const accentThemeRow = new Adw.SwitchRow({
+            title: '角色专属应援色',
+            subtitle: '根据当前陪伴角色的主题色柔和点亮弹窗徽章与头像外框',
+        });
+        settings.bind('character-accent-theme', accentThemeRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        styleGroup.add(accentThemeRow);
 
-            const apiKey = settings.get_string('api-key');
-            const apiHost = settings.get_string('api-host');
-            if (!apiKey || !apiHost) {
-                this._showMessage(results_list, '请先填写 API Key 和 API Host');
-                return;
-            }
+        const alertDotRow = new Adw.SwitchRow({
+            title: '顶栏气象预警提示点',
+            subtitle: '当存在生效的官方气象预警时，在顶栏温度旁显示微型指示点',
+        });
+        settings.bind('show-alert-dot', alertDotRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        styleGroup.add(alertDotRow);
 
-            // 清空结果
-            this._clearResults(results_list);
-            this._showMessage(results_list, '搜索中...');
+        // 2. 数据与单位
+        const dataGroup = new Adw.PreferencesGroup({
+            title: '数据与单位',
+        });
+        page.add(dataGroup);
 
-            const url = `https://${apiHost}/geo/v2/city/lookup?location=${encodeURIComponent(query)}&range=cn`;
-            this._httpGet(url, apiKey, (data) => {
-                this._clearResults(results_list);
-                if (!data) {
-                    this._showMessage(results_list, '请求失败');
-                    return;
-                }
-                try {
-                    const json = JSON.parse(data);
-                    if (json.code !== '200' || !json.location || json.location.length === 0) {
-                        this._showMessage(results_list, '未找到城市');
-                        return;
-                    }
-                    this._populateResults(results_list, json.location, settings, city_status_row);
-                } catch (e) {
-                    this._showMessage(results_list, `解析失败: ${e.message}`);
-                }
-            });
+        const unitRow = new Adw.ComboRow({
+            title: '温度单位',
+            model: Gtk.StringList.new(['摄氏度 (°C)', '华氏度 (°F)']),
+        });
+        unitRow.set_selected(settings.get_int('temp-unit') === 1 ? 1 : 0);
+        unitRow.connect('notify::selected', () => {
+            const target = unitRow.get_selected() === 1 ? 1 : 0;
+            if (settings.get_int('temp-unit') !== target)
+                settings.set_int('temp-unit', target);
+        });
+        dataGroup.add(unitRow);
+
+        const intervalRow = new Adw.SpinRow({
+            title: '自动刷新间隔（分钟）',
+            subtitle: '建议 30 分钟以上以节省每日免费 API 配额',
+            adjustment: new Gtk.Adjustment({
+                lower: 10,
+                upper: 120,
+                step_increment: 5,
+                page_increment: 15,
+                value: settings.get_int('refresh-interval') || 30,
+            }),
+        });
+        settings.bind('refresh-interval', intervalRow, 'value', Gio.SettingsBindFlags.DEFAULT);
+        dataGroup.add(intervalRow);
+
+        // 3. 陪伴角色
+        const characters = listCharacters(this.dir);
+        const charGroup = new Adw.PreferencesGroup({
+            title: '陪伴角色',
+            description: '仅在启用轻陪伴模式或头像顶栏时展示',
+        });
+        page.add(charGroup);
+
+        const currentId = settings.get_string('character-id') || 'genki';
+        const currentChar = characters.find(c => c.id === currentId) || characters[0];
+
+        const formatCharTitle = c => (c ? `${c.label} · ${c.title}` : '未选择');
+        const formatBondText = () => {
+            const bond = getBondInfo(settings.get_int('companion-interactions'));
+            return `羁绊等级：Lv.${bond.level} ${bond.label}（累计互动 ${bond.count} 次）`;
         };
 
-        search_btn.connect('clicked', doSearch);
-        search_row.connect('entry-activated', doSearch);
-
-        // --- 角色设置 ---
-        const char_group = new Adw.PreferencesGroup({title: '角色设置'});
-        page.add(char_group);
-
-        // 加载角色列表
-        const characters = this._loadCharacters();
-        const currentCharId = settings.get_string('character-id') || 'genki';
-
-        // 当前角色显示
-        const currentChar = characters.find(c => c.id === currentCharId) || characters[0];
-        const char_status_row = new Adw.ActionRow({
-            title: '当前角色',
-            subtitle: currentChar ? currentChar.label : '未设置',
+        const statusRow = new Adw.ActionRow({
+            title: formatCharTitle(currentChar),
+            subtitle: formatBondText(),
         });
-        char_group.add(char_status_row);
+        const resetBondBtn = new Gtk.Button({
+            label: '重置',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+            tooltip_text: '重置累计互动次数',
+        });
+        resetBondBtn.connect('clicked', () => {
+            settings.set_int('companion-interactions', 0);
+        });
+        statusRow.add_suffix(resetBondBtn);
+        charGroup.add(statusRow);
 
-        // 角色选择列表
-        const char_list = new Gtk.ListBox({
-            selection_mode: Gtk.SelectionMode.SINGLE,
+        const charList = new Gtk.ListBox({
+            selection_mode: Gtk.SelectionMode.NONE,
             css_classes: ['boxed-list'],
         });
-        char_group.add(char_list);
+        charGroup.add(charList);
 
-        // 填充角色列表
-        let selectedCharRow = null;
+        const checkIcons = new Map();
         for (const char of characters) {
             const row = new Adw.ActionRow({
-                title: char.label,
-                subtitle: char.id,
+                title: formatCharTitle(char),
+                subtitle: this._getExampleLine(char),
                 activatable: true,
             });
 
-            // 标记当前选中
-            if (char.id === currentCharId) {
-                row.add_prefix(new Gtk.Label({
-                    label: '✓',
-                    css_classes: ['accent'],
-                }));
-                selectedCharRow = row;
-            }
+            const avatarWidget = this._createAvatarThumbnail(char.avatarPath);
+            if (avatarWidget)
+                row.add_prefix(avatarWidget);
+
+            const checkIcon = new Gtk.Image({
+                icon_name: 'object-select-symbolic',
+                css_classes: ['accent'],
+                visible: char.id === currentId,
+            });
+            row.add_suffix(checkIcon);
+            checkIcons.set(char.id, checkIcon);
 
             row.connect('activated', () => {
                 settings.set_string('character-id', char.id);
-
-                // 刷新列表显示
-                this._refreshCharacterList(char_list, characters, char.id, char_status_row);
             });
 
-            char_list.append(row);
+            charList.append(row);
         }
 
-        // 示例台词
-        const example_group = new Adw.PreferencesGroup({title: '角色示例'});
-        page.add(example_group);
-
-        const example_row = new Adw.ActionRow({
-            title: '示例台词',
-            subtitle: currentChar ? this._getExampleLine(currentChar) : '',
-        });
-        example_group.add(example_row);
-
-        // 监听角色切换更新示例
-        settings.connect('changed::character-id', () => {
-            const charId = settings.get_string('character-id');
-            const char = characters.find(c => c.id === charId);
-            if (char) {
-                example_row.set_subtitle(this._getExampleLine(char));
-            }
+        const charChangedId = settings.connect('changed::character-id', () => {
+            const nextId = settings.get_string('character-id');
+            const selected = characters.find(c => c.id === nextId);
+            if (selected)
+                statusRow.set_title(formatCharTitle(selected));
+            for (const [id, icon] of checkIcons.entries())
+                icon.visible = id === nextId;
         });
 
-        window.add(page);
+        const bondChangedId = settings.connect('changed::companion-interactions', () => {
+            statusRow.set_subtitle(formatBondText());
+        });
+
+        page.connect('destroy', () => {
+            settings.disconnect(charChangedId);
+            settings.disconnect(bondChangedId);
+        });
+
+        return page;
     }
 
-    _loadCharacters() {
-        try {
-            const dir = this.dir.get_child('characters');
-            const chars = [];
+    _buildLocationPage(settings, httpSession, cancellable) {
+        const page = new Adw.PreferencesPage({
+            title: '城市与接口',
+            icon_name: 'mark-location-symbolic',
+        });
 
-            const enumerator = dir.enumerate_children(
-                'standard::name',
-                Gio.FileQueryInfoFlags.NONE,
-                null
-            );
+        // 1. 当前城市
+        const cityGroup = new Adw.PreferencesGroup({
+            title: '当前城市',
+        });
+        page.add(cityGroup);
 
-            let info;
-            while ((info = enumerator.next_file(null))) {
-                const name = info.get_name();
-                if (name.endsWith('.json')) {
-                    try {
-                        const file = dir.get_child(name);
-                        const [ok, contents] = file.load_contents(null);
-                        if (ok) {
-                            const decoder = new TextDecoder('utf-8');
-                            chars.push(JSON.parse(decoder.decode(contents)));
-                        }
-                    } catch (e) {
-                        log(`[Weather CN Prefs] 加载角色失败: ${name}: ${e.message}`);
-                    }
-                }
+        const formatCitySubtitle = () => {
+            const name = settings.get_string('city-name') || '未设置';
+            const id = settings.get_string('city-id') || '--';
+            const lat = settings.get_string('city-lat');
+            const lon = settings.get_string('city-lon');
+            const coords = (lat && lon) ? ` · ${lat}, ${lon}` : '';
+            return `${name} (${id})${coords}`;
+        };
+
+        const cityStatusRow = new Adw.ActionRow({
+            title: '已选城市',
+            subtitle: formatCitySubtitle(),
+        });
+        cityGroup.add(cityStatusRow);
+
+        const searchRow = new Adw.EntryRow({
+            title: '搜索城市（支持中文或拼音）',
+        });
+        const searchBtn = new Gtk.Button({
+            icon_name: 'system-search-symbolic',
+            valign: Gtk.Align.CENTER,
+            css_classes: ['flat'],
+            tooltip_text: '搜索城市',
+        });
+        searchRow.add_suffix(searchBtn);
+        cityGroup.add(searchRow);
+
+        const resultsGroup = new Adw.PreferencesGroup({
+            title: '搜索结果',
+            visible: false,
+        });
+        page.add(resultsGroup);
+
+        const resultsList = new Gtk.ListBox({
+            selection_mode: Gtk.SelectionMode.NONE,
+            css_classes: ['boxed-list'],
+        });
+        resultsGroup.add(resultsList);
+
+        const doSearch = async () => {
+            const query = searchRow.get_text().trim();
+            if (!query)
+                return;
+
+            const apiKey = settings.get_string('api-key').trim();
+            const apiHost = settings.get_string('api-host').trim();
+            if (!apiKey || !apiHost) {
+                resultsGroup.visible = true;
+                this._showMessage(resultsList, '请先在下方填写 API Key 和 API Host');
+                return;
             }
 
-            return chars.sort((a, b) => a.id.localeCompare(b.id));
+            resultsGroup.visible = true;
+            this._showMessage(resultsList, '搜索中…');
+
+            try {
+                const url = `https://${apiHost}/geo/v2/city/lookup?location=${encodeURIComponent(query)}&lang=zh&range=cn`;
+                const data = await this._httpGetText(httpSession, cancellable, url, apiKey);
+                const json = JSON.parse(data);
+                if (json.code !== '200' || !Array.isArray(json.location) || json.location.length === 0) {
+                    this._showMessage(resultsList, '未找到匹配城市');
+                    return;
+                }
+                this._populateResults(resultsList, json.location, settings, () => {
+                    cityStatusRow.set_subtitle(formatCitySubtitle());
+                });
+            } catch (e) {
+                this._showMessage(resultsList, `查询失败: ${e.message}`);
+            }
+        };
+
+        searchBtn.connect('clicked', doSearch);
+        searchRow.connect('entry-activated', doSearch);
+
+        // 2. 和风天气 API
+        const apiGroup = new Adw.PreferencesGroup({
+            title: '和风天气 API',
+            description: '在 dev.qweather.com 控制台查看你的专属 API Host 与 Key',
+        });
+        page.add(apiGroup);
+
+        const apiKeyRow = new Adw.PasswordEntryRow({
+            title: 'API Key',
+        });
+        apiKeyRow.set_text(settings.get_string('api-key'));
+        apiKeyRow.connect('changed', () => {
+            settings.set_string('api-key', apiKeyRow.get_text().trim());
+        });
+        apiGroup.add(apiKeyRow);
+
+        const apiHostRow = new Adw.EntryRow({
+            title: 'API Host',
+        });
+        apiHostRow.set_text(settings.get_string('api-host'));
+        apiHostRow.connect('changed', () => {
+            settings.set_string('api-host', apiHostRow.get_text().trim());
+        });
+        apiGroup.add(apiHostRow);
+
+        return page;
+    }
+
+    _createAvatarThumbnail(avatarPath) {
+        if (!avatarPath)
+            return null;
+        try {
+            const pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(avatarPath, 32, 32, true);
+            const texture = Gdk.Texture.new_for_pixbuf(pixbuf);
+            const pic = new Gtk.Picture({
+                paintable: texture,
+                content_fit: Gtk.ContentFit.COVER,
+                can_shrink: false,
+                width_request: 32,
+                height_request: 32,
+                valign: Gtk.Align.CENTER,
+                overflow: Gtk.Overflow.HIDDEN,
+                css_classes: ['weather-prefs-avatar'],
+            });
+            return pic;
         } catch (e) {
-            log(`[Weather CN Prefs] 扫描角色目录失败: ${e.message}`);
-            return [];
+            console.warn(`[Weather CN Prefs] Avatar load failed: ${e.message}`);
+            return null;
         }
     }
 
     _getExampleLine(character) {
         try {
-            const lines = character.lines.current.default;
-            return lines[0] || '';
-        } catch (e) {
+            const lines = character?.lines?.current?.default;
+            return Array.isArray(lines) && lines.length > 0 ? lines[0] : '';
+        } catch {
             return '';
         }
     }
 
-    _refreshCharacterList(list, characters, selectedId, statusRow) {
-        let child = list.get_first_child();
-        while (child) {
-            const next = child.get_next_sibling();
-            list.remove(child);
-            child = next;
-        }
-
-        for (const char of characters) {
-            const row = new Adw.ActionRow({
-                title: char.label,
-                subtitle: char.id,
-                activatable: true,
-            });
-
-            if (char.id === selectedId) {
-                row.add_prefix(new Gtk.Label({
-                    label: '✓',
-                    css_classes: ['accent'],
-                }));
+    _httpGetText(session, cancellable, url, apiKey) {
+        return new Promise((resolve, reject) => {
+            const message = Soup.Message.new('GET', url);
+            if (!message) {
+                reject(new Error('无效请求地址'));
+                return;
             }
+            if (apiKey)
+                message.get_request_headers().append('X-QW-Api-Key', apiKey);
 
-            row.connect('activated', () => {
-                const settings = this.getSettings();
-                settings.set_string('character-id', char.id);
-                this._refreshCharacterList(list, characters, char.id, statusRow);
-            });
-
-            list.append(row);
-        }
-
-        // 更新状态行
-        if (statusRow) {
-            const selected = characters.find(c => c.id === selectedId);
-            if (selected) {
-                statusRow.set_subtitle(selected.label);
-            }
-        }
-    }
-
-    _httpGet(url, apiKey, callback) {
-        try {
-            const proc = Gio.Subprocess.new(
-                ['curl', '-s', '--compressed', '-H', `X-QW-Api-Key: ${apiKey}`, url],
-                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
-            );
-            proc.communicate_utf8_async(null, null, (proc, res) => {
-                try {
-                    const [, stdout] = proc.communicate_utf8_finish(res);
-                    callback(stdout);
-                } catch (e) {
-                    callback(null);
+            session.send_and_read_async(
+                message,
+                GLib.PRIORITY_DEFAULT,
+                cancellable,
+                (sess, res) => {
+                    try {
+                        const bytes = sess.send_and_read_finish(res);
+                        const status = message.get_status();
+                        if (status < 200 || status >= 300) {
+                            reject(new Error(`HTTP ${status}`));
+                            return;
+                        }
+                        const raw = bytes?.get_data();
+                        if (!raw) {
+                            reject(new Error('响应为空'));
+                            return;
+                        }
+                        resolve(new TextDecoder('utf-8').decode(raw));
+                    } catch (e) {
+                        reject(e);
+                    }
                 }
-            });
-        } catch (e) {
-            callback(null);
-        }
+            );
+        });
     }
 
-    _clearResults(list) {
+    _clearList(list) {
         let child = list.get_first_child();
         while (child) {
             const next = child.get_next_sibling();
@@ -292,33 +413,36 @@ export default class WeatherCNPreferences extends ExtensionPreferences {
     }
 
     _showMessage(list, msg) {
-        this._clearResults(list);
-        const row = new Adw.ActionRow({title: msg});
-        list.append(row);
+        this._clearList(list);
+        list.append(new Adw.ActionRow({title: msg}));
     }
 
-    _populateResults(list, locations, settings, city_status_row) {
+    _populateResults(list, locations, settings, onSelected) {
+        this._clearList(list);
         for (const loc of locations) {
-            const parts = [loc.name];
-            if (loc.adm1 && loc.adm1 !== loc.name) parts.push(loc.adm1);
-            if (loc.adm2 && loc.adm2 !== loc.adm1) parts.push(loc.adm2);
+            const parts = [];
+            if (loc.adm1 && loc.adm1 !== loc.name)
+                parts.push(loc.adm1);
+            if (loc.adm2 && loc.adm2 !== loc.adm1 && loc.adm2 !== loc.name)
+                parts.push(loc.adm2);
             parts.push(loc.country || '中国');
 
             const row = new Adw.ActionRow({
                 title: loc.name,
-                subtitle: parts.slice(1).join(' / '),
+                subtitle: parts.join(' / '),
                 activatable: true,
             });
-            const id_label = new Gtk.Label({
+            row.add_suffix(new Gtk.Label({
                 label: loc.id,
                 css_classes: ['dim-label'],
-            });
-            row.add_suffix(id_label);
+            }));
 
             row.connect('activated', () => {
-                settings.set_string('city-id', loc.id);
-                settings.set_string('city-name', loc.name);
-                city_status_row.set_subtitle(`${loc.name} (${loc.id})`);
+                settings.set_string('city-lat', String(loc.lat || ''));
+                settings.set_string('city-lon', String(loc.lon || ''));
+                settings.set_string('city-name', String(loc.name || ''));
+                settings.set_string('city-id', String(loc.id || ''));
+                onSelected();
             });
 
             list.append(row);

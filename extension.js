@@ -1,962 +1,1308 @@
 /* extension.js
  *
- * 中国区天气显示小组件 - GNOME Shell Extension
- * 数据源：和风天气 (https://dev.qweather.com)
- *
- * 作者: amanannn
- * 许可: GPL-3.0
+ * Weather CN v2.1 - macOS Tahoe Dark × Boutique ACG Companion for GNOME Shell 45-51.
+ * Data source: QWeather (https://dev.qweather.com)
  */
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
-import Soup from 'gi://Soup';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-// 和风天气 API 路径
-const QWEATHER_API_VERSION = '/v7';
-const QWEATHER_GEO_VERSION = '/geo/v2';
+import {
+    buildDialogueDeck,
+    getBondInfo,
+    getCharacterMood,
+    getPokeLine,
+    listCharacters,
+    loadCharacter,
+} from './characters.js';
+import {QWeatherClient} from './qweather.js';
+import {TempRangeBar} from './tempBar.js';
+import {
+    formatDayLabel,
+    formatHourLabel,
+    formatTemp,
+    getAlertColors,
+    getAqiAccentHex,
+    getSymbolicGIcon,
+    getWeatherGIcon,
+    getWeatherTintHex,
+    getWeatherType,
+    hexToRgba,
+} from './weatherIcons.js';
 
-// 天气图标映射
-const WEATHER_ICONS = {
-    '100': '☀️',   // 晴
-    '101': '⛅',   // 多云
-    '102': '⛅',   // 少云
-    '103': '⛅',   // 晴间多云
-    '104': '☁️',   // 阴
-    '150': '🌙',   // 晴（夜）
-    '151': '🌙',   // 多云（夜）
-    '153': '🌙',   // 晴间多云（夜）
-    '300': '🌧️',   // 阵雨
-    '301': '🌧️',   // 强阵雨
-    '302': '⛈️',   // 雷阵雨
-    '303': '⛈️',   // 强雷阵雨
-    '304': '⛈️',   // 雷阵雨伴有冰雹
-    '305': '🌧️',   // 小雨
-    '306': '🌧️',   // 中雨
-    '307': '🌧️',   // 大雨
-    '308': '🌧️',   // 极端降雨
-    '309': '🌦️',   // 毛毛雨/细雨
-    '310': '🌧️',   // 暴雨
-    '311': '🌧️',   // 大暴雨
-    '312': '🌧️',   // 特大暴雨
-    '313': '🌧️',   // 冻雨
-    '400': '🌨️',   // 小雪
-    '401': '🌨️',   // 中雪
-    '402': '🌨️',   // 大雪
-    '403': '🌨️',   // 暴雪
-    '404': '🌨️',   // 雨夹雪
-    '405': '🌨️',   // 雨夹雪
-    '406': '🌨️',   // 阵雨夹雪
-    '407': '🌨️',   // 阵雪
-    '408': '🌨️',   // 小到中雪
-    '409': '🌨️',   // 中到大雪
-    '410': '🌨️',   // 大到暴雪
-    '500': '🌫️',   // 薄雾
-    '501': '🌫️',   // 雾
-    '502': '🌫️',   // 霾
-    '503': '🌫️',   // 扬沙
-    '504': '🌫️',   // 浮尘
-    '507': '🌫️',   // 沙尘暴
-    '508': '🌫️',   // 强沙尘暴
-    '509': '🌫️',   // 浓雾
-    '510': '🌫️',   // 强浓雾
-    '900': '🌡️',   // 热
-    '901': '🥶',   // 冷
-    '999': '❓',   // 未知
-};
+const POKE_WINDOW_MS = 6000;
+const POKE_THRESHOLD = 4;
+
+/**
+ * Truncate long alert text cleanly for compact popup display.
+ * @param {string} text
+ * @param {number} maxLen
+ * @returns {string}
+ */
+function truncateText(text, maxLen = 140) {
+    const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+    if (clean.length <= maxLen)
+        return clean;
+    return `${clean.slice(0, maxLen - 1)}…`;
+}
+
+/**
+ * Configure a St.Label for clean multi-line wrapping without stretching width.
+ * @param {St.Label} label
+ */
+function enableLabelWrap(label) {
+    label.clutter_text.line_wrap = true;
+    label.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+    label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+}
 
 const WeatherIndicator = GObject.registerClass(
 class WeatherIndicator extends PanelMenu.Button {
     _init(extension) {
-        super._init(0.0, 'Weather CN');
+        super._init(0.5, 'Weather CN');
 
         this._extension = extension;
         this._settings = extension.getSettings();
-        this._httpSession = new Soup.Session();
-        this._httpSession.timeout = 30;
+        this._client = new QWeatherClient();
+        this._isDestroyed = false;
+        this._bundle = null;
+        this._dialogueDeck = [];
+        this._dialogueIndex = 0;
+        this._switcherExpanded = false;
+        this._pokeTimestamps = [];
+        this._lastPokeLine = '';
+        this._alertExpanded = false;
+        this._isFetching = false;
+        this._timeout = null;
+        this._debounceTimeout = null;
+        this._settingSignals = [];
+        this._menuSignalId = null;
 
-        // 加载角色
-        this._character = this._loadCharacter();
+        this._characters = listCharacters(this._extension.dir);
+        this._character = loadCharacter(
+            this._extension.dir,
+            this._settings.get_string('character-id')
+        );
 
-        // 面板显示
+        this._buildPanel();
+        this._buildMenu();
+        this._connectSettings();
+        this._syncCompanionButtonState();
+        this._updatePanelIcon();
+        this._renderCompanion();
+        this._scheduleRefresh();
+        this._refreshWeather();
+    }
+
+    _buildPanel() {
         this._panelBox = new St.BoxLayout({
             style_class: 'weather-panel-box',
         });
 
-        // 面板图标：优先用角色头像
-        this._panelIcon = this._createPanelIcon();
-        this._panelTemp = new St.Label({
-            text: '--°C',
-            style_class: 'weather-temp',
+        this._panelIconBin = new St.Bin({
             y_align: Clutter.ActorAlign.CENTER,
         });
 
-        this._panelBox.add_child(this._panelIcon);
-        this._panelBox.add_child(this._panelTemp);
-        this.add_child(this._panelBox);
-
-        // 监听角色切换
-        this._settings.connect('changed::character-id', () => {
-            this._character = this._loadCharacter();
-            this._updatePanelIcon();
-            this._updatePopupAvatar();
-            this._refreshWeather();
+        this._panelTemp = new St.Label({
+            text: '--°',
+            style_class: 'weather-panel-temp',
+            y_align: Clutter.ActorAlign.CENTER,
         });
 
-        // 弹出菜单
-        this._buildMenu();
+        this._panelAlertDot = new St.Widget({
+            style_class: 'weather-panel-alert-dot',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
 
-        // 启动时获取天气
-        this._refreshWeather();
-
-        // 定时刷新（每30分钟）
-        this._timeout = GLib.timeout_add_seconds(
-            GLib.PRIORITY_DEFAULT,
-            1800,
-            () => {
-                this._refreshWeather();
-                return GLib.SOURCE_CONTINUE;
-            }
-        );
+        this._panelBox.add_child(this._panelIconBin);
+        this._panelBox.add_child(this._panelTemp);
+        this._panelBox.add_child(this._panelAlertDot);
+        this.add_child(this._panelBox);
     }
 
     _buildMenu() {
-        // 主要天气信息
-        this._weatherItem = new PopupMenu.PopupMenuItem('', {reactive: false});
+        this.menu.box.add_style_class_name('weather-cn-popup');
 
-        // 自定义内容容器
-        this._contentBox = new St.BoxLayout({
-            style_class: 'weather-popup-menu',
-            vertical: true,
+        const hostItem = new PopupMenu.PopupBaseMenuItem({
+            reactive: false,
+            can_focus: false,
+            style_class: 'weather-card-host',
         });
 
-        // 头部：天气信息 + 角色头像
-        this._headerBox = new St.BoxLayout({
-            style_class: 'weather-header',
-        });
-
-        this._mainIcon = new St.Label({
-            text: '🌡️',
-            style_class: 'weather-main-icon',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-
-        this._mainInfoBox = new St.BoxLayout({
-            style_class: 'weather-main-info',
-            vertical: true,
-        });
-
-        this._cityLabel = new St.Label({
-            text: '定位中...',
-            style_class: 'weather-city',
-        });
-
-        this._tempMainLabel = new St.Label({
-            text: '--°C',
-            style_class: 'weather-temp-main',
-        });
-
-        this._conditionLabel = new St.Label({
-            text: '加载中...',
-            style_class: 'weather-condition',
-        });
-
-        this._mainInfoBox.add_child(this._cityLabel);
-        this._mainInfoBox.add_child(this._tempMainLabel);
-        this._mainInfoBox.add_child(this._conditionLabel);
-
-        // 弹性空间，把头像推到右边
-        this._headerSpacer = new St.Widget({
+        this._rootBox = new St.BoxLayout({
+            style_class: 'weather-card-root',
+            orientation: Clutter.Orientation.VERTICAL,
             x_expand: true,
         });
 
-        // 角色头像（右上角）
-        this._popupAvatar = this._createPopupAvatar();
+        this._buildHeroSection();
+        this._buildAlertSection();
+        this._buildCompanionSection();
+        this._buildHourlySection();
+        this._buildMetricsGrid();
+        this._buildForecastSection();
+        this._buildFooterBar();
 
-        this._headerBox.add_child(this._mainIcon);
-        this._headerBox.add_child(this._mainInfoBox);
-        this._headerBox.add_child(this._headerSpacer);
-        this._headerBox.add_child(this._popupAvatar);
+        hostItem.add_child(this._rootBox);
+        this.menu.addMenuItem(hostItem);
 
-        // 详细信息
-        this._detailsBox = new St.BoxLayout({
-            style_class: 'weather-details',
-            vertical: true,
+        this._menuSignalId = this.menu.connect('open-state-changed', (_menu, isOpen) => {
+            if (!isOpen && this._switcherExpanded) {
+                this._switcherExpanded = false;
+                this._switcherDock.visible = false;
+            }
         });
-
-        this._feelsLikeLabel = this._createDetailRow('体感温度');
-        this._humidityLabel = this._createDetailRow('湿度');
-        this._windLabel = this._createDetailRow('风向风速');
-        this._pressureLabel = this._createDetailRow('气压');
-        this._visibilityLabel = this._createDetailRow('能见度');
-
-        // 空气质量
-        this._aqiBox = new St.BoxLayout({
-            style_class: 'weather-aqi-box',
-            vertical: true,
-        });
-        this._aqiTitle = new St.Label({
-            text: '🌬️ 空气质量',
-            style_class: 'weather-section-title',
-        });
-        this._aqiBox.add_child(this._aqiTitle);
-
-        this._aqiRow = new St.BoxLayout({
-            style_class: 'weather-aqi-row',
-        });
-        this._aqiValueLabel = new St.Label({
-            text: '--',
-            style_class: 'weather-aqi-value',
-        });
-        this._aqiCategoryLabel = new St.Label({
-            text: '--',
-            style_class: 'weather-aqi-category',
-        });
-        this._aqiRow.add_child(this._aqiValueLabel);
-        this._aqiRow.add_child(this._aqiCategoryLabel);
-        this._aqiBox.add_child(this._aqiRow);
-
-        this._aqiPrimaryLabel = new St.Label({
-            text: '',
-            style_class: 'weather-aqi-primary',
-        });
-        this._aqiBox.add_child(this._aqiPrimaryLabel);
-
-        // 生活指数
-        this._indicesBox = new St.BoxLayout({
-            style_class: 'weather-indices-box',
-            vertical: true,
-        });
-        this._indicesTitle = new St.Label({
-            text: '📋 生活指数',
-            style_class: 'weather-section-title',
-        });
-        this._indicesBox.add_child(this._indicesTitle);
-        this._indicesRows = {};
-
-        // 未来预报
-        this._forecastBox = new St.BoxLayout({
-            style_class: 'weather-forecast',
-            vertical: true,
-        });
-
-        this._forecastTitle = new St.Label({
-            text: '未来预报',
-            style_class: 'weather-forecast-title',
-        });
-        this._forecastBox.add_child(this._forecastTitle);
-
-        this._forecastRows = [];
-
-        // 更新时间
-        this._footerLabel = new St.Label({
-            text: '更新时间: --',
-            style_class: 'weather-footer',
-        });
-
-        // 组装
-        this._contentBox.add_child(this._headerBox);
-        this._contentBox.add_child(this._detailsBox);
-        this._contentBox.add_child(this._aqiBox);
-        this._contentBox.add_child(this._indicesBox);
-        this._contentBox.add_child(this._forecastBox);
-        this._contentBox.add_child(this._footerLabel);
-
-        this._weatherItem.add_child(this._contentBox);
-        this.menu.addMenuItem(this._weatherItem);
-
-        // 分隔线
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-
-        // 手动刷新按钮
-        let refreshItem = new PopupMenu.PopupMenuItem('🔄 立即刷新');
-        refreshItem.connect('activate', () => this._refreshWeather());
-        this.menu.addMenuItem(refreshItem);
-
-        // 设置按钮
-        let settingsItem = new PopupMenu.PopupMenuItem('⚙️ 设置');
-        settingsItem.connect('activate', () => this._extension.openPreferences());
-        this.menu.addMenuItem(settingsItem);
     }
 
-    _createPopupAvatar() {
-        const avatarPath = this._getAvatarPath();
-        if (avatarPath) {
-            return new St.Icon({
-                gicon: Gio.FileIcon.new(Gio.File.new_for_path(avatarPath)),
-                icon_size: 64,
-                y_align: Clutter.ActorAlign.START,
-            });
-        }
-        return new St.Widget({ width: 0, height: 0 });
-    }
+    _buildHeroSection() {
+        const heroBox = new St.BoxLayout({
+            style_class: 'weather-hero',
+            x_expand: true,
+        });
 
-    _updatePopupAvatar() {
-        try {
-            const newAvatar = this._createPopupAvatar();
-            this._headerBox.replace_child(this._popupAvatar, newAvatar);
-            this._popupAvatar = newAvatar;
-        } catch (e) {
-            log(`[Weather CN] 更新弹窗头像失败: ${e.message}`);
-        }
-    }
+        const leftCol = new St.BoxLayout({
+            style_class: 'weather-hero-left',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+        });
 
-    _createPanelIcon() {
-        const avatarPath = this._getAvatarPath();
-        if (avatarPath) {
-            return new St.Icon({
-                gicon: Gio.FileIcon.new(Gio.File.new_for_path(avatarPath)),
-                icon_size: 22,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-        }
-        return new St.Label({
-            text: '🌡️',
-            style_class: 'weather-panel-icon',
+        const locationRow = new St.BoxLayout({
+            style_class: 'weather-location-row',
+        });
+
+        const locationIcon = new St.Icon({
+            gicon: getSymbolicGIcon(['mark-location-symbolic', 'find-location-symbolic']),
+            icon_size: 12,
+            style_class: 'weather-location-icon',
             y_align: Clutter.ActorAlign.CENTER,
         });
-    }
 
-    _updatePanelIcon() {
-        const newIcon = this._createPanelIcon();
-        this._panelBox.replace_child(this._panelIcon, newIcon);
-        this._panelIcon = newIcon;
-    }
-
-    _loadCharacter() {
-        try {
-            const characterId = this._settings.get_string('character-id') || 'genki';
-            const dir = this._extension.dir.get_child('characters');
-            const file = dir.get_child(`${characterId}.json`);
-
-            if (!file.query_exists(null)) {
-                log(`[Weather CN] 角色文件不存在: ${characterId}.json`);
-                return null;
-            }
-
-            const [ok, contents] = file.load_contents(null);
-            if (!ok) {
-                log(`[Weather CN] 读取角色文件失败`);
-                return null;
-            }
-
-            const decoder = new TextDecoder('utf-8');
-            const character = JSON.parse(decoder.decode(contents));
-            log(`[Weather CN] 加载角色: ${character.label} (${character.id})`);
-            return character;
-        } catch (e) {
-            log(`[Weather CN] 加载角色失败: ${e.message}`);
-            return null;
-        }
-    }
-
-    _getAvatarPath() {
-        try {
-            const characterId = this._settings.get_string('character-id') || 'genki';
-            const dir = this._extension.dir.get_child('characters');
-
-            // 尝试 jpg 和 png
-            for (const ext of ['jpg', 'png']) {
-                const file = dir.get_child(`${characterId}.${ext}`);
-                if (file.query_exists(null)) {
-                    return file.get_path();
-                }
-            }
-            return null;
-        } catch (e) {
-            return null;
-        }
-    }
-
-    _getWeatherType(iconCode) {
-        const code = parseInt(iconCode);
-        if (code === 100) return 'sunny';
-        if (code >= 101 && code <= 104) return 'cloudy';
-        if (code >= 150 && code <= 153) return 'cloudy';
-        if (code >= 300 && code <= 313) return 'rain';
-        if (code >= 400 && code <= 410) return 'snow';
-        if (code >= 500 && code <= 510) return 'cloudy';
-        if (code === 900) return 'hot';
-        if (code === 901) return 'cold';
-        return 'default';
-    }
-
-    _getRandomLine(lines) {
-        if (!lines || lines.length === 0) return '';
-        return lines[Math.floor(Math.random() * lines.length)];
-    }
-
-    _applyTemplate(template, vars) {
-        let result = template;
-        for (const [key, value] of Object.entries(vars)) {
-            result = result.replace(new RegExp(`\\{${key}\\}`, 'g'), value);
-        }
-        return result;
-    }
-
-    _getCharacterLine(type, weatherType, vars) {
-        if (!this._character || !this._character.lines) return '';
-
-        try {
-            if (type === 'current') {
-                const currentLines = this._character.lines.current;
-                const lines = currentLines[weatherType] || currentLines['default'];
-                const template = this._getRandomLine(lines);
-                return this._applyTemplate(template, vars);
-            }
-
-            if (type === 'forecast') {
-                const templates = this._character.lines.forecast;
-                const template = this._getRandomLine(templates);
-                return this._applyTemplate(template, vars);
-            }
-
-            if (type === 'index') {
-                const indexLines = this._character.lines.indices;
-                const template = indexLines[vars.type];
-                if (!template) return '';
-                return this._applyTemplate(template, vars);
-            }
-        } catch (e) {
-            log(`[Weather CN] 获取角色台词失败: ${e.message}`);
-        }
-
-        return '';
-    }
-
-    _getKaomoji(weatherType) {
-        if (!this._character || !this._character.kaomoji) return '';
-
-        try {
-            const kaomojiList = this._character.kaomoji[weatherType] || this._character.kaomoji['default'];
-            return this._getRandomLine(kaomojiList) || '';
-        } catch (e) {
-            return '';
-        }
-    }
-
-    _createDetailRow(labelText) {
-        let row = new St.BoxLayout({
-            style_class: 'weather-detail-row',
+        this._cityLabel = new St.Label({
+            text: '定位中…',
+            style_class: 'weather-hero-city',
+            y_align: Clutter.ActorAlign.CENTER,
         });
 
-        let label = new St.Label({
-            text: labelText,
-            style_class: 'weather-detail-label',
+        this._hiLoLabel = new St.Label({
+            text: '',
+            style_class: 'weather-hero-hilo',
+            y_align: Clutter.ActorAlign.CENTER,
         });
 
-        let value = new St.Label({
+        locationRow.add_child(locationIcon);
+        locationRow.add_child(this._cityLabel);
+        locationRow.add_child(this._hiLoLabel);
+
+        const tempRow = new St.BoxLayout({
+            style_class: 'weather-hero-temp-row',
+        });
+
+        this._tempMainLabel = new St.Label({
+            text: '--°',
+            style_class: 'weather-hero-temp',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._conditionLabel = new St.Label({
+            text: '加载中…',
+            style_class: 'weather-hero-condition',
+            y_align: Clutter.ActorAlign.END,
+        });
+
+        tempRow.add_child(this._tempMainLabel);
+        tempRow.add_child(this._conditionLabel);
+
+        leftCol.add_child(locationRow);
+        leftCol.add_child(tempRow);
+
+        this._heroIcon = new St.Icon({
+            gicon: getWeatherGIcon('999'),
+            icon_size: 42,
+            style_class: 'weather-hero-icon',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        heroBox.add_child(leftCol);
+        heroBox.add_child(this._heroIcon);
+        this._rootBox.add_child(heroBox);
+    }
+
+    _buildAlertSection() {
+        this._alertButton = new St.Button({
+            style_class: 'weather-alert-pill',
+            x_expand: true,
+            can_focus: true,
+            visible: false,
+        });
+
+        const inner = new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL,
+            style_class: 'weather-alert-inner',
+            x_expand: true,
+        });
+
+        const header = new St.BoxLayout({
+            style_class: 'weather-alert-header',
+            x_expand: true,
+        });
+
+        this._alertIcon = new St.Icon({
+            gicon: getSymbolicGIcon(['dialog-warning-symbolic', 'weather-severe-alert-symbolic']),
+            icon_size: 13,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._alertTitleLabel = new St.Label({
+            text: '',
+            style_class: 'weather-alert-title',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._alertChevron = new St.Label({
+            text: '详情',
+            style_class: 'weather-alert-chevron',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        header.add_child(this._alertIcon);
+        header.add_child(this._alertTitleLabel);
+        header.add_child(this._alertChevron);
+
+        this._alertDetailLabel = new St.Label({
+            text: '',
+            style_class: 'weather-alert-detail',
+            visible: false,
+            x_expand: true,
+        });
+        enableLabelWrap(this._alertDetailLabel);
+
+        inner.add_child(header);
+        inner.add_child(this._alertDetailLabel);
+        this._alertButton.set_child(inner);
+
+        this._alertButton.connect('clicked', () => {
+            this._alertExpanded = !this._alertExpanded;
+            this._alertDetailLabel.visible = this._alertExpanded;
+            this._alertChevron.text = this._alertExpanded ? '收起' : '详情';
+        });
+
+        this._rootBox.add_child(this._alertButton);
+    }
+
+    _buildCompanionSection() {
+        this._companionContainer = new St.BoxLayout({
+            style_class: 'weather-companion-wrap',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            visible: false,
+        });
+
+        // 1. Main Boutique ACG Stage Card
+        this._companionCard = new St.BoxLayout({
+            style_class: 'weather-companion-card',
+            x_expand: true,
+        });
+
+        this._companionAvatarBin = new St.Bin({
+            style_class: 'weather-companion-portrait',
+        });
+
+        this._portraitButton = new St.Button({
+            style_class: 'weather-portrait-btn',
+            can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            child: this._companionAvatarBin,
+        });
+        this._portraitButton.connect('clicked', () => {
+            this._switcherExpanded = !this._switcherExpanded;
+            this._switcherDock.visible = this._switcherExpanded;
+            if (this._switcherExpanded)
+                this._rebuildSwitcherDock();
+        });
+
+        this._dialogueButton = new St.Button({
+            style_class: 'weather-dialogue-btn',
+            can_focus: true,
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        const textCol = new St.BoxLayout({
+            style_class: 'weather-companion-text',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+        });
+
+        // Header row: Name · Title Pill · Mood · Bond Level
+        const headerRow = new St.BoxLayout({
+            style_class: 'weather-companion-header',
+            x_expand: true,
+        });
+
+        this._companionNameLabel = new St.Label({
+            text: '',
+            style_class: 'weather-companion-name',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._companionTitlePill = new St.Label({
+            text: '',
+            style_class: 'weather-companion-title-pill',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._companionMoodLabel = new St.Label({
+            text: '',
+            style_class: 'weather-companion-mood',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        const headerSpacer = new St.Widget({x_expand: true});
+
+        this._companionBondLabel = new St.Label({
+            text: '',
+            style_class: 'weather-companion-bond',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        headerRow.add_child(this._companionNameLabel);
+        headerRow.add_child(this._companionTitlePill);
+        headerRow.add_child(this._companionMoodLabel);
+        headerRow.add_child(headerSpacer);
+        headerRow.add_child(this._companionBondLabel);
+
+        // Middle Quote
+        this._companionQuoteLabel = new St.Label({
+            text: '',
+            style_class: 'weather-companion-quote',
+            x_expand: true,
+        });
+        enableLabelWrap(this._companionQuoteLabel);
+
+        // Bottom Micro Row: Context Tag + Subtle Interaction Hint
+        const footerRow = new St.BoxLayout({
+            style_class: 'weather-companion-footer',
+            x_expand: true,
+        });
+
+        this._companionTagLabel = new St.Label({
+            text: '',
+            style_class: 'weather-companion-tag',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        const footerSpacer = new St.Widget({x_expand: true});
+
+        this._companionHintLabel = new St.Label({
+            text: '点台词互动 · 点头像换人',
+            style_class: 'weather-companion-hint',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        footerRow.add_child(this._companionTagLabel);
+        footerRow.add_child(footerSpacer);
+        footerRow.add_child(this._companionHintLabel);
+
+        textCol.add_child(headerRow);
+        textCol.add_child(this._companionQuoteLabel);
+        textCol.add_child(footerRow);
+
+        this._dialogueButton.set_child(textCol);
+        this._dialogueButton.connect('clicked', () => {
+            this._onCompanionInteract();
+        });
+
+        this._companionCard.add_child(this._portraitButton);
+        this._companionCard.add_child(this._dialogueButton);
+
+        // 2. Collapsible Quick-Switch Character Dock
+        this._switcherDock = new St.BoxLayout({
+            style_class: 'weather-switcher-dock',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            visible: false,
+        });
+
+        this._companionContainer.add_child(this._companionCard);
+        this._companionContainer.add_child(this._switcherDock);
+        this._rootBox.add_child(this._companionContainer);
+    }
+
+    _buildHourlySection() {
+        this._hourlyCard = new St.BoxLayout({
+            style_class: 'weather-section-card',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            visible: false,
+        });
+
+        this._hourlyRow = new St.BoxLayout({
+            style_class: 'weather-hourly-row',
+            x_expand: true,
+        });
+
+        this._hourlyCard.add_child(this._hourlyRow);
+        this._rootBox.add_child(this._hourlyCard);
+    }
+
+    _createMetricTile(title) {
+        const card = new St.BoxLayout({
+            style_class: 'weather-metric-card',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+        });
+
+        const titleLabel = new St.Label({
+            text: title,
+            style_class: 'weather-metric-title',
+        });
+
+        const valueRow = new St.BoxLayout({
+            style_class: 'weather-metric-value-row',
+        });
+
+        const dot = new St.Widget({
+            style_class: 'weather-metric-dot',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+
+        const valueLabel = new St.Label({
             text: '--',
-            style_class: 'weather-detail-value',
+            style_class: 'weather-metric-value',
+            y_align: Clutter.ActorAlign.CENTER,
         });
 
-        row.add_child(label);
-        row.add_child(value);
-        this._detailsBox.add_child(row);
+        const badgeLabel = new St.Label({
+            text: '',
+            style_class: 'weather-metric-badge',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
 
-        return value;
+        valueRow.add_child(dot);
+        valueRow.add_child(valueLabel);
+        valueRow.add_child(badgeLabel);
+
+        const subLabel = new St.Label({
+            text: '--',
+            style_class: 'weather-metric-sub',
+        });
+
+        card.add_child(titleLabel);
+        card.add_child(valueRow);
+        card.add_child(subLabel);
+
+        return {card, titleLabel, dot, valueLabel, badgeLabel, subLabel};
     }
 
-    _httpGet(url, apiKey) {
-        return new Promise((resolve, reject) => {
-            const message = Soup.Message.new('GET', url);
-            if (!message) {
-                reject(new Error(`无法创建请求: ${url}`));
-                return;
+    _buildMetricsGrid() {
+        const grid = new St.BoxLayout({
+            style_class: 'weather-metrics-grid',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+        });
+
+        const row1 = new St.BoxLayout({
+            style_class: 'weather-metric-row',
+            x_expand: true,
+        });
+        const row2 = new St.BoxLayout({
+            style_class: 'weather-metric-row',
+            x_expand: true,
+        });
+
+        this._tileFeels = this._createMetricTile('体感温度');
+        this._tileHumidity = this._createMetricTile('相对湿度');
+        this._tileWind = this._createMetricTile('风向风力');
+        this._tileAir = this._createMetricTile('空气质量');
+
+        row1.add_child(this._tileFeels.card);
+        row1.add_child(this._tileHumidity.card);
+        row2.add_child(this._tileWind.card);
+        row2.add_child(this._tileAir.card);
+
+        grid.add_child(row1);
+        grid.add_child(row2);
+        this._rootBox.add_child(grid);
+    }
+
+    _buildForecastSection() {
+        this._forecastCard = new St.BoxLayout({
+            style_class: 'weather-section-card',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+            visible: false,
+        });
+
+        const header = new St.BoxLayout({
+            style_class: 'weather-forecast-header',
+            x_expand: true,
+        });
+
+        const title = new St.Label({
+            text: '5 日预报',
+            style_class: 'weather-section-title',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._sunTimesLabel = new St.Label({
+            text: '',
+            style_class: 'weather-sun-times',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        header.add_child(title);
+        header.add_child(this._sunTimesLabel);
+
+        this._forecastRowsBox = new St.BoxLayout({
+            style_class: 'weather-forecast-rows',
+            orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true,
+        });
+
+        this._forecastCard.add_child(header);
+        this._forecastCard.add_child(this._forecastRowsBox);
+        this._rootBox.add_child(this._forecastCard);
+    }
+
+    _createFooterButton(iconNames, styleClass, onClick) {
+        const btn = new St.Button({
+            style_class: `weather-footer-btn ${styleClass}`.trim(),
+            can_focus: true,
+            child: new St.Icon({
+                gicon: getSymbolicGIcon(iconNames),
+                icon_size: 14,
+            }),
+        });
+        btn.connect('clicked', onClick);
+        return btn;
+    }
+
+    _buildFooterBar() {
+        const footer = new St.BoxLayout({
+            style_class: 'weather-footer-bar',
+            x_expand: true,
+        });
+
+        this._footerStatusLabel = new St.Label({
+            text: '准备就绪',
+            style_class: 'weather-footer-status',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        const actions = new St.BoxLayout({
+            style_class: 'weather-footer-actions',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+
+        this._companionToggleBtn = this._createFooterButton(
+            ['face-smile-symbolic', 'avatar-default-symbolic'],
+            'weather-footer-companion-btn',
+            () => {
+                const next = !this._settings.get_boolean('companion-mode');
+                this._settings.set_boolean('companion-mode', next);
             }
+        );
 
-            // 添加 API Key 请求头
-            if (apiKey) {
-                message.get_request_headers().append('X-QW-Api-Key', apiKey);
+        this._refreshBtn = this._createFooterButton(
+            ['view-refresh-symbolic'],
+            'weather-footer-refresh-btn',
+            () => this._refreshWeather()
+        );
+
+        this._settingsBtn = this._createFooterButton(
+            ['emblem-system-symbolic', 'preferences-system-symbolic'],
+            'weather-footer-settings-btn',
+            () => {
+                this.menu.close();
+                this._extension.openPreferences();
             }
-            // 禁止 gzip 压缩，避免解压问题
-            message.get_request_headers().append('Accept-Encoding', 'identity');
+        );
 
-            log(`[Weather CN] HTTP GET: ${url}`);
+        actions.add_child(this._companionToggleBtn);
+        actions.add_child(this._refreshBtn);
+        actions.add_child(this._settingsBtn);
 
-            this._httpSession.send_and_read_async(
-                message,
-                GLib.PRIORITY_DEFAULT,
-                null,
-                (session, result) => {
-                    try {
-                        const bytes = session.send_and_read_finish(result);
-                        if (!bytes) {
-                            reject(new Error('响应为空'));
-                            return;
-                        }
+        footer.add_child(this._footerStatusLabel);
+        footer.add_child(actions);
+        this._rootBox.add_child(footer);
+    }
 
-                        const contentType = message.get_response_headers().get_one('Content-Type');
-                        const contentEncoding = message.get_response_headers().get_one('Content-Encoding');
-                        log(`[Weather CN] Content-Type: ${contentType}, Content-Encoding: ${contentEncoding}`);
+    _connectSettings() {
+        const bind = (key, handler) => {
+            const id = this._settings.connect(`changed::${key}`, handler);
+            this._settingSignals.push(id);
+        };
 
-                        let responseData = bytes.get_data();
-                        if (!responseData) {
-                            reject(new Error('响应数据为空'));
-                            return;
-                        }
-
-                        // 如果是 gzip 压缩，用 Gio.ZlibDecompressor 解压
-                        if (contentEncoding === 'gzip') {
-                            log(`[Weather CN] 解压 gzip 数据 (${responseData.length} 字节)`);
-                            try {
-                                const stream = Gio.MemoryInputStream.new_from_bytes(bytes);
-                                const decompressor = new Gio.ZlibDecompressor({format: Gio.ZlibCompressorFormat.GZIP});
-                                const converterStream = new Gio.ConverterInputStream({
-                                    base_stream: stream,
-                                    converter: decompressor,
-                                });
-                                // 读取解压后的数据
-                                const chunks = [];
-                                let totalSize = 0;
-                                while (true) {
-                                    const buf = converterStream.read_bytes(4096, null);
-                                    const bufData = buf.get_data();
-                                    if (!bufData || bufData.length === 0) break;
-                                    chunks.push(bufData);
-                                    totalSize += bufData.length;
-                                }
-                                // 合并所有块
-                                responseData = new Uint8Array(totalSize);
-                                let offset = 0;
-                                for (const chunk of chunks) {
-                                    responseData.set(chunk, offset);
-                                    offset += chunk.length;
-                                }
-                                log(`[Weather CN] 解压完成: ${responseData.length} 字节`);
-                            } catch (decompressErr) {
-                                log(`[Weather CN] gzip 解压失败: ${decompressErr.message}`);
-                                // 尝试直接读取
-                            }
-                        }
-
-                        const decoder = new TextDecoder('utf-8');
-                        const text = decoder.decode(responseData);
-                        if (!text || text.trim() === '') {
-                            reject(new Error('响应内容为空'));
-                            return;
-                        }
-                        resolve(text);
-                    } catch (e) {
-                        reject(new Error(`请求失败: ${e.message}`));
-                    }
-                }
+        bind('character-id', () => {
+            this._character = loadCharacter(
+                this._extension.dir,
+                this._settings.get_string('character-id')
             );
-        });
-    }
-
-    async _refreshWeather() {
-        try {
-            // 1. 获取配置
-            const apiKey = this._settings.get_string('api-key');
-            const apiHost = this._settings.get_string('api-host');
-
-            if (!apiKey) {
-                this._updateUI({
-                    city: '请设置 API Key',
-                    temp: '--',
-                    condition: '请在设置中填入和风天气 API Key',
-                    icon: '⚠️',
-                });
-                return;
-            }
-
-            if (!apiHost) {
-                this._updateUI({
-                    city: '请设置 API Host',
-                    temp: '--',
-                    condition: '请在设置中填入你的 API Host（控制台-设置中查看）',
-                    icon: '⚠️',
-                });
-                return;
-            }
-
-            log(`[Weather CN] API Host: ${apiHost}`);
-
-            // 2. 获取位置信息
-            const location = await this._getLocation(apiKey, apiHost);
-            log(`[Weather CN] 位置: ${location.name} (ID: ${location.id})`);
-
-            // 3. 获取当前天气
-            const current = await this._getCurrentWeather(apiKey, location.id, apiHost);
-
-            // 4. 获取未来预报
-            const forecast = await this._getForecast(apiKey, location.id, apiHost);
-
-            // 5. 获取空气质量
-            const airNow = await this._getAirNow(apiKey, location.id, apiHost);
-
-            // 6. 获取生活指数
-            const indices = await this._getIndices(apiKey, location.id, apiHost);
-
-            // 7. 更新 UI
-            this._updateUI({
-                city: location.name,
-                temp: current.temp,
-                feelsLike: current.feelsLike,
-                condition: current.text,
-                icon: WEATHER_ICONS[current.icon] || '🌡️',
-                iconCode: current.icon,
-                humidity: current.humidity,
-                windDir: current.windDir,
-                windSpeed: current.windScale,
-                pressure: current.pressure,
-                visibility: current.vis,
-                forecast: forecast,
-                updateTime: current.obsTime,
-                airNow: airNow,
-                indices: indices,
-            });
-
-        } catch (error) {
-            logError(error, 'Weather CN Error');
-            this._updateUI({
-                city: '获取失败',
-                temp: '--',
-                condition: error.message || '请检查网络连接',
-                icon: '❌',
-            });
-        }
-    }
-
-    async _getLocation(apiKey, apiHost) {
-        // 优先使用已选中的城市 ID（设置里搜索选择的）
-        const cityId = this._settings.get_string('city-id');
-        const cityName = this._settings.get_string('city-name');
-        if (cityId && cityId.trim() !== '') {
-            log(`[Weather CN] 使用已保存城市: ${cityName} (${cityId})`);
-            return { id: cityId.trim(), name: cityName || cityId };
-        }
-
-        // 兼容：只有 city-name 时查一次 GeoAPI 并缓存
-        if (cityName && cityName.trim() !== '') {
-            log(`[Weather CN] 通过城市名查询: ${cityName}`);
-            const result = await this._searchCity(apiKey, apiHost, cityName.trim());
-            if (result && result.id) {
-                this._settings.set_string('city-id', result.id);
-                this._settings.set_string('city-name', result.name);
-            }
-            return result;
-        }
-
-        // 尝试 IP 定位
-        try {
-            const ipUrl = 'http://ip-api.com/json/?lang=zh-CN&fields=status,country,regionName,city';
-            log(`[Weather CN] 请求 IP 定位: ${ipUrl}`);
-
-            const ipText = await this._httpGet(ipUrl);
-            log(`[Weather CN] IP 定位响应: ${ipText}`);
-
-            const ipJson = JSON.parse(ipText);
-            log(`[Weather CN] IP 定位数据: status=${ipJson.status}, city=${ipJson.city}`);
-
-            if (ipJson.status === 'success' && ipJson.city) {
-                return await this._searchCity(apiKey, apiHost, ipJson.city);
-            }
-        } catch (e) {
-            log(`[Weather CN] IP 定位失败: ${e.message}`);
-        }
-
-        // 都失败，使用默认城市
-        log(`[Weather CN] 使用默认城市: 北京`);
-        return await this._searchCity(apiKey, apiHost, 'beijing');
-    }
-
-    async _searchCity(apiKey, apiHost, cityName) {
-        const url = `https://${apiHost}${QWEATHER_GEO_VERSION}/city/lookup?location=${encodeURIComponent(cityName)}&lang=zh`;
-        log(`[Weather CN] 搜索城市: ${url}`);
-
-        const text = await this._httpGet(url, apiKey);
-        log(`[Weather CN] 城市搜索响应: ${text.substring(0, 200)}`);
-
-        const json = JSON.parse(text);
-        if (json.code === '200' && json.location && json.location.length > 0) {
-            return json.location[0];
-        }
-
-        throw new Error(`城市搜索失败: ${json.code} - ${json.msg || '未知错误'}`);
-    }
-
-    async _getCurrentWeather(apiKey, locationId, apiHost) {
-        const url = `https://${apiHost}${QWEATHER_API_VERSION}/weather/now?location=${locationId}&lang=zh`;
-        log(`[Weather CN] 请求天气: ${url}`);
-
-        const text = await this._httpGet(url, apiKey);
-        log(`[Weather CN] 天气响应: ${text.substring(0, 200)}`);
-
-        const json = JSON.parse(text);
-        log(`[Weather CN] 天气数据: code=${json.code}`);
-
-        if (json.code === '200' && json.now) {
-            return json.now;
-        }
-
-        throw new Error(`获取天气失败: ${json.code} - ${json.msg || '未知错误'}`);
-    }
-
-    async _getForecast(apiKey, locationId, apiHost) {
-        const url = `https://${apiHost}${QWEATHER_API_VERSION}/weather/3d?location=${locationId}&lang=zh`;
-        log(`[Weather CN] 请求预报: ${url}`);
-
-        try {
-            const text = await this._httpGet(url, apiKey);
-            log(`[Weather CN] 预报响应: ${text.substring(0, 100)}`);
-
-            const json = JSON.parse(text);
-
-            if (json.code === '200' && json.daily) {
-                return json.daily;
-            }
-
-            log(`[Weather CN] 预报数据为空或失败: code=${json.code}`);
-            return [];
-        } catch (e) {
-            log(`[Weather CN] 预报错误: ${e.message}`);
-            return [];
-        }
-    }
-
-    async _getAirNow(apiKey, locationId, apiHost) {
-        const url = `https://${apiHost}${QWEATHER_API_VERSION}/air/now?location=${locationId}&lang=zh`;
-        log(`[Weather CN] 请求空气质量: ${url}`);
-
-        try {
-            const text = await this._httpGet(url, apiKey);
-            const json = JSON.parse(text);
-
-            if (json.code === '200' && json.now) {
-                return json.now;
-            }
-
-            log(`[Weather CN] 空气质量数据失败: code=${json.code}`);
-            return null;
-        } catch (e) {
-            log(`[Weather CN] 空气质量错误: ${e.message}`);
-            return null;
-        }
-    }
-
-    async _getIndices(apiKey, locationId, apiHost) {
-        // type=1,2,3,5,6,9,16: 运动、洗车、穿衣、紫外线、旅游、感冒、防晒
-        const url = `https://${apiHost}${QWEATHER_API_VERSION}/indices/1d?type=1,2,3,5,6,9,16&location=${locationId}&lang=zh`;
-        log(`[Weather CN] 请求生活指数: ${url}`);
-
-        try {
-            const text = await this._httpGet(url, apiKey);
-            const json = JSON.parse(text);
-
-            if (json.code === '200' && json.daily) {
-                return json.daily;
-            }
-
-            log(`[Weather CN] 生活指数数据失败: code=${json.code}`);
-            return [];
-        } catch (e) {
-            log(`[Weather CN] 生活指数错误: ${e.message}`);
-            return [];
-        }
-    }
-
-    _updateUI(data) {
-        // 更新面板
-        if (this._panelIcon instanceof St.Label) {
-            this._panelIcon.text = data.icon;
-        }
-        this._panelTemp.text = `${data.temp}°C`;
-
-        // 获取角色台词
-        const weatherType = this._getWeatherType(data.iconCode || '100');
-        const kaomoji = this._getKaomoji(weatherType);
-        const characterLine = this._getCharacterLine('current', weatherType, {
-            temp: data.temp,
-            condition: data.condition,
+            this._dialogueDeck = [];
+            this._dialogueIndex = 0;
+            this._pokeTimestamps = [];
+            this._lastPokeLine = '';
+            this._updatePanelIcon();
+            this._syncCompanionButtonState();
+            this._renderCompanion();
+            if (this._switcherExpanded)
+                this._rebuildSwitcherDock();
         });
 
-        // 更新弹出菜单
-        this._mainIcon.text = data.icon;
-        this._cityLabel.text = data.city;
-        this._tempMainLabel.text = `${data.temp}°C`;
+        bind('panel-icon-style', () => {
+            this._updatePanelIcon();
+        });
 
-        // 天气状况：颜文字 + 原始天气 + 角色台词
-        if (kaomoji || characterLine) {
-            let conditionText = data.condition;
-            if (kaomoji) conditionText = `${kaomoji} ${conditionText}`;
-            if (characterLine) conditionText += ` ～ ${characterLine}`;
-            this._conditionLabel.text = conditionText;
-        } else {
-            this._conditionLabel.text = data.condition;
-        }
+        bind('companion-mode', () => {
+            this._syncCompanionButtonState();
+            this._updatePanelIcon();
+            this._renderCompanion();
+        });
 
-        // 更新详细信息
-        if (data.feelsLike) {
-            this._feelsLikeLabel.text = `${data.feelsLike}°C`;
-        }
-        if (data.humidity) {
-            this._humidityLabel.text = `${data.humidity}%`;
-        }
-        if (data.windDir && data.windSpeed) {
-            this._windLabel.text = `${data.windDir} ${data.windSpeed}级`;
-        }
-        if (data.pressure) {
-            this._pressureLabel.text = `${data.pressure} hPa`;
-        }
-        if (data.visibility) {
-            this._visibilityLabel.text = `${data.visibility} km`;
-        }
+        bind('character-accent-theme', () => {
+            this._syncCompanionButtonState();
+            this._updatePanelIcon();
+            this._applyAccentStyling();
+            if (this._switcherExpanded)
+                this._rebuildSwitcherDock();
+        });
 
-        // 更新空气质量
-        if (data.airNow && data.airNow.aqi) {
-            this._aqiBox.visible = true;
-            const aqi = data.airNow.aqi;
-            const category = data.airNow.category || '--';
-            this._aqiValueLabel.text = `AQI ${aqi}`;
-            this._aqiCategoryLabel.text = category;
+        bind('companion-interactions', () => {
+            this._updateBondBadge();
+        });
 
-            // 根据 AQI 等级上色
-            const aqiNum = parseInt(aqi);
-            let color = '#4caf50'; // 优
-            if (aqiNum > 300) color = '#7e0023'; // 严重
-            else if (aqiNum > 200) color = '#99004c'; // 重度
-            else if (aqiNum > 150) color = '#ff6600'; // 中度
-            else if (aqiNum > 100) color = '#ff9933'; // 轻度
-            else if (aqiNum > 50) color = '#ffde33'; // 良
-            this._aqiValueLabel.style = `color: ${color};`;
+        bind('show-alert-dot', () => {
+            this._updatePanelAlertDot();
+        });
 
-            // 主要污染物
-            const primary = data.airNow.primary || '';
-            this._aqiPrimaryLabel.text = primary ? `主要污染物: ${primary}` : '';
-        } else {
-            // 无权限或无数据时隐藏整个模块
-            this._aqiBox.visible = false;
-        }
+        bind('temp-unit', () => {
+            if (this._bundle)
+                this._renderBundle(this._bundle);
+        });
 
-        // 更新生活指数（只显示 3 个最重要的）
-        // 清空旧数据
-        for (const key in this._indicesRows) {
-            this._indicesRows[key].destroy();
-        }
-        this._indicesRows = {};
+        bind('refresh-interval', () => {
+            this._scheduleRefresh();
+        });
 
-        if (data.indices && data.indices.length > 0) {
-            // 只显示穿衣、运动、紫外线
-            const importantTypes = ['3', '1', '5'];
-            const typeIcons = {
-                '1': '🏃', '2': '🚗', '3': '👔',
-                '5': '☀️', '6': '✈️', '9': '🤧', '16': '🧴',
-            };
-            const typeNames = {
-                '1': '运动', '2': '洗车', '3': '穿衣',
-                '5': '紫外线', '6': '旅游', '9': '感冒', '16': '防晒',
-            };
+        bind('city-id', () => {
+            this._refreshWeather();
+        });
 
-            const filtered = data.indices.filter(item =>
-                importantTypes.includes(item.type)
-            );
-
-            for (const item of filtered) {
-                const icon = typeIcons[item.type] || '📌';
-                const name = typeNames[item.type] || item.name;
-                const category = item.category || '--';
-
-                const row = new St.BoxLayout({
-                    style_class: 'weather-index-row',
-                });
-                const label = new St.Label({
-                    text: `${icon} ${name}`,
-                    style_class: 'weather-index-label',
-                });
-                const value = new St.Label({
-                    text: category,
-                    style_class: 'weather-index-value',
-                });
-                row.add_child(label);
-                row.add_child(value);
-                this._indicesBox.add_child(row);
-                this._indicesRows[item.type] = row;
+        const scheduleCredRefresh = () => {
+            if (this._debounceTimeout) {
+                GLib.source_remove(this._debounceTimeout);
+                this._debounceTimeout = null;
             }
-        }
-
-        // 更新预报
-        if (data.forecast && data.forecast.length > 0) {
-            // 清空旧的预报行
-            for (const row of this._forecastRows) {
-                row.destroy();
-            }
-            this._forecastRows = [];
-
-            const dayNames = ['今天', '明天', '后天'];
-
-            for (let i = 0; i < Math.min(data.forecast.length, 3); i++) {
-                const day = data.forecast[i];
-                const row = new St.BoxLayout({
-                    style_class: 'weather-forecast-row',
-                });
-
-                const dayLabel = new St.Label({
-                    text: dayNames[i] || day.fxDate.substring(5),
-                    style_class: 'weather-forecast-day',
-                });
-
-                const iconLabel = new St.Label({
-                    text: WEATHER_ICONS[day.iconDay] || '🌡️',
-                    style_class: 'weather-forecast-icon',
-                });
-
-                const tempLabel = new St.Label({
-                    text: `${day.tempMin}°C / ${day.tempMax}°C`,
-                    style_class: 'weather-forecast-temp',
-                });
-
-                // 尝试用角色台词
-                const characterForecastLine = this._getCharacterLine('forecast', null, {
-                    day: dayNames[i] || day.fxDate.substring(5),
-                    tempMin: day.tempMin,
-                    tempMax: day.tempMax,
-                    condition: day.textDay,
-                });
-
-                const conditionLabel = new St.Label({
-                    text: characterForecastLine || day.textDay,
-                    style_class: 'weather-forecast-temp',
-                });
-
-                row.add_child(dayLabel);
-                row.add_child(iconLabel);
-                row.add_child(tempLabel);
-                row.add_child(conditionLabel);
-
-                this._forecastBox.add_child(row);
-                this._forecastRows.push(row);
-            }
-        }
-
-        // 更新时间
-        if (data.updateTime) {
-            const time = new Date(data.updateTime);
-            const timeStr = time.toLocaleTimeString('zh-CN', {
-                hour: '2-digit',
-                minute: '2-digit'
+            this._debounceTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 700, () => {
+                this._debounceTimeout = null;
+                if (!this._isDestroyed)
+                    this._refreshWeather();
+                return GLib.SOURCE_REMOVE;
             });
-            this._footerLabel.text = `更新时间: ${timeStr}`;
+        };
+
+        bind('api-key', scheduleCredRefresh);
+        bind('api-host', scheduleCredRefresh);
+    }
+
+    _getActiveAccent() {
+        const companionOn = this._settings.get_boolean('companion-mode');
+        const accentOn = this._settings.get_boolean('character-accent-theme');
+        if (companionOn && accentOn && this._character?.accent)
+            return this._character.accent;
+        return null;
+    }
+
+    _syncCompanionButtonState() {
+        const enabled = this._settings.get_boolean('companion-mode');
+        if (enabled) {
+            this._companionToggleBtn.add_style_class_name('active');
+            const accent = this._getActiveAccent();
+            if (accent) {
+                this._companionToggleBtn.style =
+                    `background-color: ${hexToRgba(accent, 0.22)}; ` +
+                    `border-color: ${hexToRgba(accent, 0.48)}; ` +
+                    `color: ${accent};`;
+            } else {
+                this._companionToggleBtn.style = null;
+            }
+        } else {
+            this._companionToggleBtn.remove_style_class_name('active');
+            this._companionToggleBtn.style = null;
         }
     }
 
-    destroy() {
+    _scheduleRefresh() {
         if (this._timeout) {
             GLib.source_remove(this._timeout);
             this._timeout = null;
         }
-        if (this._httpSession) {
-            this._httpSession.abort();
-            this._httpSession = null;
+        const mins = Math.max(10, Math.min(120, this._settings.get_int('refresh-interval') || 30));
+        this._timeout = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, mins * 60, () => {
+            if (this._isDestroyed)
+                return GLib.SOURCE_REMOVE;
+            this._refreshWeather();
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    _getAvatarUri(character = this._character) {
+        const path = character?.avatarPath;
+        if (!path)
+            return null;
+        return Gio.File.new_for_path(path).get_uri();
+    }
+
+    _updatePanelIcon() {
+        const style = this._settings.get_string('panel-icon-style') || 'symbolic';
+        const avatarUri = style === 'avatar' ? this._getAvatarUri() : null;
+
+        if (avatarUri) {
+            const accent = this._getActiveAccent();
+            const borderCss = accent ? ` border-color: ${hexToRgba(accent, 0.75)};` : '';
+            const avatar = new St.Bin({
+                style_class: 'weather-panel-avatar',
+                style: `background-image: url("${avatarUri}"); background-size: cover;${borderCss}`,
+            });
+            this._panelIconBin.set_child(avatar);
+            return;
         }
+
+        const iconCode = this._bundle?.now?.icon || '999';
+        this._panelIconBin.set_child(new St.Icon({
+            gicon: getWeatherGIcon(iconCode),
+            icon_size: 15,
+            style_class: 'weather-panel-icon',
+        }));
+    }
+
+    _updatePanelAlertDot() {
+        const showDot = this._settings.get_boolean('show-alert-dot');
+        const alerts = this._bundle?.alerts || [];
+        if (showDot && alerts.length > 0) {
+            const colors = getAlertColors(alerts[0]);
+            this._panelAlertDot.style = `background-color: ${colors.dot};`;
+            this._panelAlertDot.visible = true;
+        } else {
+            this._panelAlertDot.visible = false;
+        }
+    }
+
+    async _refreshWeather() {
+        if (this._isFetching || this._isDestroyed)
+            return;
+
+        this._isFetching = true;
+        this._footerStatusLabel.text = '正在同步…';
+
+        try {
+            const bundle = await this._client.fetchBundle(this._settings);
+            if (this._isDestroyed)
+                return;
+            this._bundle = bundle;
+            this._dialogueDeck = [];
+            this._dialogueIndex = 0;
+            this._renderBundle(bundle);
+        } catch (err) {
+            if (this._isDestroyed)
+                return;
+            this._renderError(err);
+        } finally {
+            this._isFetching = false;
+        }
+    }
+
+    _renderError(err) {
+        const msg = String(err?.message || '');
+        if (msg === 'MISSING_API_KEY' || msg === 'MISSING_API_HOST') {
+            this._panelTemp.text = '--°';
+            this._cityLabel.text = '请配置和风天气';
+            this._hiLoLabel.text = '';
+            this._tempMainLabel.text = '--°';
+            this._conditionLabel.text = '点右下角设置填入 API';
+            this._footerStatusLabel.text = '等待初始化配置';
+        } else {
+            this._footerStatusLabel.text = `更新失败 · ${truncateText(msg, 22)}`;
+            if (!this._bundle) {
+                this._cityLabel.text = '获取失败';
+                this._conditionLabel.text = '请检查网络或 API 配置';
+            }
+        }
+        this._updatePanelIcon();
+    }
+
+    _renderBundle(bundle) {
+        const unit = this._settings.get_int('temp-unit');
+        const {location, now, daily, hourly, air, alerts, indices, fetchedAt} = bundle;
+
+        // Top bar
+        this._panelTemp.text = formatTemp(now.temp, unit, {showUnit: unit === 1});
+        this._updatePanelIcon();
+        this._updatePanelAlertDot();
+
+        // Hero header
+        this._cityLabel.text = location.name || '未知城市';
+        const today = daily?.[0];
+        if (today) {
+            this._hiLoLabel.text = `·  最高 ${formatTemp(today.tempMax, unit)}  最低 ${formatTemp(today.tempMin, unit)}`;
+        } else {
+            this._hiLoLabel.text = '';
+        }
+
+        this._tempMainLabel.text = formatTemp(now.temp, unit);
+        this._conditionLabel.text = now.text || '--';
+        this._heroIcon.gicon = getWeatherGIcon(now.icon);
+        this._heroIcon.style = `color: ${getWeatherTintHex(now.icon)};`;
+
+        this._renderAlerts(alerts);
+        this._renderCompanion();
+        this._renderHourly(now, hourly, unit);
+        this._renderMetrics(now, daily, air, indices, unit);
+        this._renderForecast(now, daily, unit);
+
+        const timeStr = fetchedAt.toLocaleTimeString('zh-CN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+        });
+        this._footerStatusLabel.text = `更新于 ${timeStr}`;
+    }
+
+    _renderAlerts(alerts) {
+        if (!alerts || alerts.length === 0) {
+            this._alertButton.visible = false;
+            this._alertExpanded = false;
+            this._alertDetailLabel.visible = false;
+            return;
+        }
+
+        const primary = alerts[0];
+        const colors = getAlertColors(primary);
+        this._alertButton.style = `background-color: ${colors.bg}; border-color: ${colors.border};`;
+        this._alertIcon.style = `color: ${colors.fg};`;
+        this._alertTitleLabel.style = `color: ${colors.fg};`;
+
+        const extraCount = alerts.length > 1 ? ` (+${alerts.length - 1})` : '';
+        this._alertTitleLabel.text = `${truncateText(primary.headline, 24)}${extraCount}`;
+        this._alertDetailLabel.text = truncateText(primary.description || primary.headline, 140);
+        this._alertExpanded = false;
+        this._alertDetailLabel.visible = false;
+        this._alertChevron.text = '详情';
+        this._alertButton.visible = true;
+    }
+
+    _buildContextForCompanion() {
+        const unit = this._settings.get_int('temp-unit');
+        const now = this._bundle?.now;
+        return {
+            weatherType: now ? getWeatherType(now.icon) : 'default',
+            temp: now?.temp ?? '--',
+            condition: now?.text || '今日',
+            alerts: this._bundle?.alerts || [],
+            air: this._bundle?.air || null,
+            indices: this._bundle?.indices || [],
+            tomorrow: this._bundle?.daily?.[1] || null,
+            unit,
+            nowDate: new Date(),
+        };
+    }
+
+    _updateBondBadge() {
+        const bond = getBondInfo(this._settings.get_int('companion-interactions'));
+        this._companionBondLabel.text = `♥ Lv.${bond.level}`;
+    }
+
+    _applyAccentStyling() {
+        const accent = this._getActiveAccent();
+        const avatarUri = this._getAvatarUri();
+
+        if (accent) {
+            this._companionCard.style = `border-color: ${hexToRgba(accent, 0.24)};`;
+            this._companionTitlePill.style =
+                `color: ${accent}; ` +
+                `background-color: ${hexToRgba(accent, 0.16)}; ` +
+                `border-color: ${hexToRgba(accent, 0.30)};`;
+            this._companionTagLabel.style = `color: ${hexToRgba(accent, 0.92)};`;
+        } else {
+            this._companionCard.style = null;
+            this._companionTitlePill.style = null;
+            this._companionTagLabel.style = null;
+        }
+
+        if (avatarUri) {
+            const borderCss = accent
+                ? `border-color: ${hexToRgba(accent, 0.72)}; box-shadow: 0 0 12px ${hexToRgba(accent, 0.28)};`
+                : '';
+            this._companionAvatarBin.set_child(null);
+            this._companionAvatarBin.style =
+                `background-image: url("${avatarUri}"); background-size: cover; ${borderCss}`;
+        } else {
+            this._companionAvatarBin.style = null;
+            this._companionAvatarBin.set_child(new St.Icon({
+                gicon: getSymbolicGIcon(['avatar-default-symbolic']),
+                icon_size: 24,
+            }));
+        }
+    }
+
+    _renderCompanion() {
+        const enabled = this._settings.get_boolean('companion-mode');
+        if (!enabled || !this._character) {
+            this._companionContainer.visible = false;
+            this._switcherExpanded = false;
+            this._switcherDock.visible = false;
+            return;
+        }
+
+        const ctx = this._buildContextForCompanion();
+        this._dialogueDeck = buildDialogueDeck(this._character, ctx);
+        if (this._dialogueDeck.length === 0) {
+            this._companionContainer.visible = false;
+            return;
+        }
+
+        if (this._dialogueIndex >= this._dialogueDeck.length)
+            this._dialogueIndex = 0;
+
+        const entry = this._dialogueDeck[this._dialogueIndex];
+        const hasAlert = (this._bundle?.alerts?.length || 0) > 0;
+        const mood = getCharacterMood(this._character, ctx.weatherType, hasAlert);
+
+        this._companionNameLabel.text = this._character.label || this._character.id;
+        this._companionTitlePill.text = this._character.title || '天气伴侣';
+        this._companionMoodLabel.text = mood;
+        this._companionMoodLabel.visible = mood !== '';
+        this._updateBondBadge();
+
+        this._companionQuoteLabel.text = entry.text;
+        this._companionTagLabel.text = entry.tag;
+
+        this._applyAccentStyling();
+        this._companionContainer.visible = true;
+    }
+
+    _onCompanionInteract() {
+        if (!this._character)
+            return;
+
+        const prevCount = this._settings.get_int('companion-interactions');
+        this._settings.set_int('companion-interactions', prevCount + 1);
+
+        const nowMs = Date.now();
+        this._pokeTimestamps = this._pokeTimestamps.filter(t => nowMs - t <= POKE_WINDOW_MS);
+        this._pokeTimestamps.push(nowMs);
+
+        if (this._pokeTimestamps.length >= POKE_THRESHOLD) {
+            const pokeLine = getPokeLine(this._character, this._lastPokeLine);
+            this._pokeTimestamps = [];
+            if (pokeLine) {
+                this._lastPokeLine = pokeLine;
+                this._companionTagLabel.text = '戳一戳';
+                this._companionQuoteLabel.text = pokeLine;
+                return;
+            }
+        }
+
+        if (this._dialogueDeck.length === 0) {
+            this._dialogueDeck = buildDialogueDeck(this._character, this._buildContextForCompanion());
+            this._dialogueIndex = 0;
+        } else {
+            this._dialogueIndex = (this._dialogueIndex + 1) % this._dialogueDeck.length;
+        }
+
+        const entry = this._dialogueDeck[this._dialogueIndex];
+        if (entry) {
+            this._companionTagLabel.text = entry.tag;
+            this._companionQuoteLabel.text = entry.text;
+        }
+    }
+
+    _rebuildSwitcherDock() {
+        this._switcherDock.destroy_all_children();
+        if (!this._characters || this._characters.length === 0)
+            return;
+
+        const currentId = this._character?.id || this._settings.get_string('character-id');
+        const accentEnabled = this._settings.get_boolean('character-accent-theme');
+        const perRow = 9;
+
+        for (let i = 0; i < this._characters.length; i += perRow) {
+            const slice = this._characters.slice(i, i + perRow);
+            const row = new St.BoxLayout({
+                style_class: 'weather-switcher-row',
+                x_expand: true,
+                x_align: Clutter.ActorAlign.CENTER,
+            });
+
+            for (const char of slice) {
+                const isSelected = char.id === currentId;
+                const uri = this._getAvatarUri(char);
+                let style = uri
+                    ? `background-image: url("${uri}"); background-size: cover;`
+                    : '';
+                if (isSelected) {
+                    const ringColor = accentEnabled ? char.accent : '#8dc2ff';
+                    style += ` border-color: ${ringColor}; box-shadow: 0 0 8px ${hexToRgba(ringColor, 0.55)};`;
+                }
+
+                const btn = new St.Button({
+                    style_class: isSelected ? 'weather-switcher-btn active' : 'weather-switcher-btn',
+                    can_focus: true,
+                    style: style || null,
+                });
+
+                if (!uri) {
+                    btn.set_child(new St.Label({
+                        text: (char.label || '?').slice(0, 1),
+                        y_align: Clutter.ActorAlign.CENTER,
+                        x_align: Clutter.ActorAlign.CENTER,
+                    }));
+                }
+
+                btn.connect('clicked', () => {
+                    this._switcherExpanded = false;
+                    this._switcherDock.visible = false;
+                    if (this._settings.get_string('character-id') !== char.id)
+                        this._settings.set_string('character-id', char.id);
+                });
+
+                row.add_child(btn);
+            }
+
+            this._switcherDock.add_child(row);
+        }
+    }
+
+    _renderHourly(now, hourly, unit) {
+        this._hourlyRow.destroy_all_children();
+
+        const slots = [
+            {
+                label: '现在',
+                icon: now.icon,
+                temp: now.temp,
+                pop: null,
+                isNow: true,
+            },
+            ...(hourly || []).slice(0, 5).map(item => ({
+                label: formatHourLabel(item.fxTime),
+                icon: item.icon,
+                temp: item.temp,
+                pop: Number.parseInt(String(item.pop ?? '0'), 10),
+                isNow: false,
+            })),
+        ];
+
+        if (slots.length <= 1) {
+            this._hourlyCard.visible = false;
+            return;
+        }
+
+        for (const slot of slots) {
+            const col = new St.BoxLayout({
+                style_class: slot.isNow ? 'weather-hour-col now' : 'weather-hour-col',
+                orientation: Clutter.Orientation.VERTICAL,
+                x_expand: true,
+            });
+
+            const timeLabel = new St.Label({
+                text: slot.label,
+                style_class: 'weather-hour-time',
+                x_align: Clutter.ActorAlign.CENTER,
+            });
+
+            const icon = new St.Icon({
+                gicon: getWeatherGIcon(slot.icon),
+                icon_size: 16,
+                style_class: 'weather-hour-icon',
+                style: `color: ${getWeatherTintHex(slot.icon)};`,
+                x_align: Clutter.ActorAlign.CENTER,
+            });
+
+            const tempLabel = new St.Label({
+                text: formatTemp(slot.temp, unit),
+                style_class: 'weather-hour-temp',
+                x_align: Clutter.ActorAlign.CENTER,
+            });
+
+            col.add_child(timeLabel);
+            col.add_child(icon);
+            col.add_child(tempLabel);
+
+            if (Number.isFinite(slot.pop) && slot.pop >= 20) {
+                col.add_child(new St.Label({
+                    text: `${slot.pop}%`,
+                    style_class: 'weather-hour-pop',
+                    x_align: Clutter.ActorAlign.CENTER,
+                }));
+            }
+
+            this._hourlyRow.add_child(col);
+        }
+
+        this._hourlyCard.visible = true;
+    }
+
+    _renderMetrics(now, daily, air, indices, unit) {
+        const dressIdx = (indices || []).find(i => i.type === '3');
+        const sportIdx = (indices || []).find(i => i.type === '1');
+        const uvIdx = (indices || []).find(i => i.type === '5');
+        const today = daily?.[0];
+
+        // 1. Feels like
+        this._tileFeels.valueLabel.text = formatTemp(now.feelsLike, unit);
+        this._tileFeels.subLabel.text = dressIdx
+            ? `穿衣 · ${dressIdx.category}`
+            : (sportIdx ? `运动 · ${sportIdx.category}` : `露点 ${formatTemp(now.dew, unit)}`);
+
+        // 2. Humidity
+        this._tileHumidity.valueLabel.text = now.humidity ? `${now.humidity}%` : '--';
+        this._tileHumidity.subLabel.text = now.vis ? `能见度 ${now.vis} km` : '湿度适中';
+
+        // 3. Wind
+        const windDir = now.windDir || '风向';
+        const windScale = now.windScale ? `${now.windScale}级` : '--';
+        this._tileWind.valueLabel.text = `${windDir} ${windScale}`;
+        this._tileWind.subLabel.text = now.pressure ? `气压 ${now.pressure} hPa` : '--';
+
+        // 4. Air Quality (v1) or graceful Sun/UV fallback
+        if (air) {
+            const accent = getAqiAccentHex(air.aqi, air.color);
+            this._tileAir.titleLabel.text = '空气质量';
+            this._tileAir.dot.visible = true;
+            this._tileAir.dot.style = `background-color: ${accent};`;
+            this._tileAir.valueLabel.text = `AQI ${air.aqiDisplay}`;
+            this._tileAir.badgeLabel.visible = true;
+            this._tileAir.badgeLabel.text = air.category;
+            this._tileAir.badgeLabel.style = `color: ${accent};`;
+            this._tileAir.subLabel.text = air.primaryPollutant
+                ? `首要 · ${air.primaryPollutant}`
+                : '空气质量监测';
+        } else {
+            this._tileAir.titleLabel.text = '紫外线';
+            this._tileAir.dot.visible = false;
+            this._tileAir.badgeLabel.visible = false;
+            this._tileAir.valueLabel.text = uvIdx ? uvIdx.category : (today?.uvIndex ? `UV ${today.uvIndex}` : '--');
+            this._tileAir.subLabel.text = today?.sunrise && today?.sunset
+                ? `日出 ${today.sunrise} · 日落 ${today.sunset}`
+                : '今日光照';
+        }
+    }
+
+    _renderForecast(now, daily, unit) {
+        this._forecastRowsBox.destroy_all_children();
+
+        const days = (daily || []).slice(0, 5);
+        if (days.length === 0) {
+            this._forecastCard.visible = false;
+            return;
+        }
+
+        const today = days[0];
+        this._sunTimesLabel.text = today?.sunrise && today?.sunset
+            ? `日出 ${today.sunrise} · 日落 ${today.sunset}`
+            : '';
+
+        const mins = days.map(d => Number(d.tempMin)).filter(Number.isFinite);
+        const maxs = days.map(d => Number(d.tempMax)).filter(Number.isFinite);
+        const weekMin = mins.length > 0 ? Math.min(...mins) : 0;
+        const weekMax = maxs.length > 0 ? Math.max(...maxs) : 10;
+        const curTempC = Number(now.temp);
+
+        days.forEach((day, idx) => {
+            const row = new St.BoxLayout({
+                style_class: 'weather-forecast-row',
+                x_expand: true,
+            });
+
+            const dayLabel = new St.Label({
+                text: formatDayLabel(day.fxDate, idx),
+                style_class: idx === 0 ? 'weather-forecast-day today' : 'weather-forecast-day',
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+
+            const icon = new St.Icon({
+                gicon: getWeatherGIcon(day.iconDay),
+                icon_size: 16,
+                style_class: 'weather-forecast-icon',
+                style: `color: ${getWeatherTintHex(day.iconDay)};`,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+
+            const minLabel = new St.Label({
+                text: formatTemp(day.tempMin, unit),
+                style_class: 'weather-forecast-min',
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+
+            const bar = new TempRangeBar({
+                dayMin: Number(day.tempMin),
+                dayMax: Number(day.tempMax),
+                weekMin,
+                weekMax,
+                currentTemp: idx === 0 && Number.isFinite(curTempC) ? curTempC : null,
+            });
+
+            const maxLabel = new St.Label({
+                text: formatTemp(day.tempMax, unit),
+                style_class: 'weather-forecast-max',
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+
+            row.add_child(dayLabel);
+            row.add_child(icon);
+            row.add_child(minLabel);
+            row.add_child(bar);
+            row.add_child(maxLabel);
+
+            this._forecastRowsBox.add_child(row);
+        });
+
+        this._forecastCard.visible = true;
+    }
+
+    destroy() {
+        this._isDestroyed = true;
+
+        if (this._menuSignalId && this.menu) {
+            this.menu.disconnect(this._menuSignalId);
+            this._menuSignalId = null;
+        }
+
+        for (const id of this._settingSignals)
+            this._settings?.disconnect(id);
+        this._settingSignals = [];
+
+        if (this._timeout) {
+            GLib.source_remove(this._timeout);
+            this._timeout = null;
+        }
+
+        if (this._debounceTimeout) {
+            GLib.source_remove(this._debounceTimeout);
+            this._debounceTimeout = null;
+        }
+
+        if (this._client) {
+            this._client.destroy();
+            this._client = null;
+        }
+
         super.destroy();
     }
 });
